@@ -1,0 +1,7 @@
+{
+  "type": "about:blank",
+  "title": "Use DPoP nonce",
+  "status": 401,
+  "code": "USE_DPOP_NONCE",
+  "traceId": "trace-problem-nonce"
+}

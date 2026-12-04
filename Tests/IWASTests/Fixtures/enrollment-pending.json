@@ -1,0 +1,13 @@
+{
+  "enrollmentId": "enrollment-A",
+  "state": "ACTIVE",
+  "activeCredentialId": "credential-A1",
+  "pendingCredentialId": "credential-A2",
+  "latestRenewal": {
+    "operationId": "renewal-A",
+    "state": "PENDING_EAP",
+    "replacementCredentialId": "credential-A2",
+    "overlapEndsAt": "2026-12-05T12:00:00Z",
+    "updatedAt": "2026-12-04T12:00:00Z"
+  }
+}

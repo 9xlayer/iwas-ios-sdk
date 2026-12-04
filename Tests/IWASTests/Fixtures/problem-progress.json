@@ -1,0 +1,7 @@
+{
+  "type": "about:blank",
+  "title": "Operation in progress",
+  "status": 409,
+  "code": "OPERATION_IN_PROGRESS",
+  "traceId": "trace-problem-progress"
+}

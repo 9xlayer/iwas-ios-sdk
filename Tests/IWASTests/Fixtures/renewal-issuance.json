@@ -1,0 +1,28 @@
+{
+  "enrollmentId": "enrollment-A",
+  "profile": {
+    "homeSp": "tenant-a.example.test",
+    "naiRealm": "wifi.example.test",
+    "trustedServerNames": [
+      "radius.example.test"
+    ],
+    "trustAnchorsPem": [
+      "-----BEGIN CERTIFICATE-----\nSYNTHETIC-ANCHOR\n-----END CERTIFICATE-----"
+    ]
+  },
+  "credential": {
+    "credentialId": "credential-A2",
+    "certificateChainPem": [
+      "-----BEGIN CERTIFICATE-----\nSYNTHETIC-LEAF\n-----END CERTIFICATE-----"
+    ],
+    "notAfter": "2027-02-28T12:00:00.123Z"
+  },
+  "renewal": {
+    "operationId": "renewal-A",
+    "state": "PENDING_EAP",
+    "replacementCredentialId": "credential-A2",
+    "overlapEndsAt": "2026-12-05T12:00:00Z",
+    "updatedAt": "2026-12-04T12:00:00Z"
+  },
+  "overlapEndsAt": "2026-12-05T12:00:00Z"
+}

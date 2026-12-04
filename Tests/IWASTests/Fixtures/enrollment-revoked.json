@@ -1,0 +1,21 @@
+{
+  "enrollmentId": "enrollment-A",
+  "state": "REVOKED",
+  "activeCredentialId": null,
+  "pendingCredentialId": null,
+  "latestRenewal": {
+    "operationId": "renewal-A",
+    "state": "CANCELLED",
+    "replacementCredentialId": "credential-A2",
+    "overlapEndsAt": "2026-12-05T12:00:00Z",
+    "updatedAt": "2026-12-04T12:00:00Z",
+    "reason": "ENROLLMENT_REVOKED"
+  },
+  "latestRevocation": {
+    "operationId": "revoke-A",
+    "state": "DEADLINE_UNVERIFIED",
+    "revokedAt": "2026-12-04T12:00:00Z",
+    "enforcementDeadline": "2026-12-04T12:15:00Z",
+    "updatedAt": "2026-12-04T12:15:00Z"
+  }
+}

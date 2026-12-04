@@ -1,0 +1,7 @@
+{
+  "type": "about:blank",
+  "title": "Grant expired",
+  "status": 401,
+  "code": "TOKEN_EXPIRED",
+  "traceId": "trace-problem-expired"
+}

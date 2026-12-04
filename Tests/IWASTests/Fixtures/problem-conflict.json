@@ -1,0 +1,7 @@
+{
+  "type": "about:blank",
+  "title": "Conflicting operation",
+  "status": 409,
+  "code": "IDEMPOTENCY_CONFLICT",
+  "traceId": "trace-problem-conflict"
+}

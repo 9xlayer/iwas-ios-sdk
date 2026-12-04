@@ -1,0 +1,7 @@
+{
+  "type": "about:blank",
+  "title": "Temporarily unavailable",
+  "status": 503,
+  "code": "TEMPORARILY_UNAVAILABLE",
+  "traceId": "trace-problem-unavailable"
+}

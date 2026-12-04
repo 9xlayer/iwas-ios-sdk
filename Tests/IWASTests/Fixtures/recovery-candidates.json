@@ -1,0 +1,11 @@
+{
+  "items": [
+    {
+      "enrollmentId": "enrollment-A",
+      "platform": "IOS",
+      "createdAt": "2026-12-04T12:00:00Z",
+      "label": "Fixture phone A"
+    }
+  ],
+  "nextCursor": "next+token/=?"
+}

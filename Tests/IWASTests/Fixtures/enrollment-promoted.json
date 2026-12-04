@@ -1,0 +1,13 @@
+{
+  "enrollmentId": "enrollment-A",
+  "state": "ACTIVE",
+  "activeCredentialId": "credential-A2",
+  "pendingCredentialId": null,
+  "latestRenewal": {
+    "operationId": "renewal-A",
+    "state": "PROMOTED",
+    "replacementCredentialId": "credential-A2",
+    "overlapEndsAt": "2026-12-05T12:00:00Z",
+    "updatedAt": "2026-12-04T12:00:00Z"
+  }
+}
