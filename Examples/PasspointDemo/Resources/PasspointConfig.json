@@ -1,5 +1,5 @@
 {
     "environment": "sandbox",
     "grantEndpoint": "https://your-backend.example/passpoint/grant",
-    "venueAccessEndpoint": "https://your-backend.example/passpoint/access"
+    "organizationAccessEndpoint": "https://your-backend.example/passpoint/organization-access"
 }

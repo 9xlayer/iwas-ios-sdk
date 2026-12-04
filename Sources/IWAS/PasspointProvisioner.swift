@@ -27,12 +27,14 @@ public struct PasspointProvisioner: Sendable {
     }
 
     public typealias GrantProvider = @Sendable (GrantRequest) async throws -> String
+    public typealias OrganizationAccessProvider = @Sendable (String) async throws -> Void
 
     private let environment: PasspointClient.Environment
     private let scope: String
     private let grantProvider: GrantProvider
     private let vault: PasspointVault
     private let transport: PasspointClient.Transport
+    private let organizationAccessProvider: OrganizationAccessProvider?
     @MainActor private static var setupInProgress = false
 
     /// Loads PasspointConfig.json from the host app bundle and creates an account-scoped client.
@@ -40,12 +42,14 @@ public struct PasspointProvisioner: Sendable {
     /// The grant provider is called only by an operation such as issue() or enrollment().
     public static func configure(
         bundle: Bundle = .main, resourceName: String = "PasspointConfig",
-        accountScope: String, grantProvider: @escaping GrantProvider
+        accountScope: String, organizationAccessProvider: OrganizationAccessProvider? = nil,
+        grantProvider: @escaping GrantProvider
     ) throws -> Self {
         let configuration = try PasspointConfiguration.load(bundle: bundle, resourceName: resourceName)
         return try Self(
             environment: configuration.environment,
             accountScope: accountScope,
+            organizationAccessProvider: organizationAccessProvider,
             grantProvider: grantProvider
         )
     }
@@ -53,15 +57,18 @@ public struct PasspointProvisioner: Sendable {
     /// Use a stable opaque account scope, unique to the signed-in tenant and customer.
     public init(
         environment: PasspointClient.Environment, accountScope: String,
+        organizationAccessProvider: OrganizationAccessProvider? = nil,
         grantProvider: @escaping GrantProvider
     ) throws {
         try self.init(environment: environment, accountScope: accountScope,
+                      organizationAccessProvider: organizationAccessProvider,
                       grantProvider: grantProvider, vault: .shared,
                       transport: PasspointClient.makeHTTPTransport())
     }
 
     init(
         environment: PasspointClient.Environment, accountScope: String,
+        organizationAccessProvider: OrganizationAccessProvider? = nil,
         grantProvider: @escaping GrantProvider, vault: PasspointVault,
         transport: @escaping PasspointClient.Transport
     ) throws {
@@ -70,6 +77,7 @@ public struct PasspointProvisioner: Sendable {
         self.scope = environment.storageNamespace + "." + SHA256.hash(data: Data(accountScope.utf8))
             .map { String(format: "%02x", $0) }.joined()
         self.grantProvider = grantProvider
+        self.organizationAccessProvider = organizationAccessProvider
         self.vault = vault
         self.transport = transport
     }
@@ -85,11 +93,24 @@ public struct PasspointProvisioner: Sendable {
         return receipt
     }
 
+    /// Uses the organization access provider set when the signed-in session was configured.
+    @MainActor
+    public func setupWiFi() async throws -> PasspointSetupResult {
+        guard let organizationAccessProvider else {
+            throw PasspointSetupFailure(
+                stage: .preflight, underlyingError: PasspointSetupError.missingOrganizationAccessProvider
+            )
+        }
+        return try await setupWiFi { enrollmentID in
+            try await organizationAccessProvider(enrollmentID)
+        }
+    }
+
     /// Call from a user action while the app is in the foreground.
-    /// The authorization closure receives the issued enrollment ID and the selected venue ID.
+    /// The authorization closure receives the issued enrollment ID and confirms organization-wide access.
     @MainActor
     public func setupWiFi(
-        venueID: String, authorizeVenueAccess: (String, String) async throws -> Void
+        authorizeOrganizationAccess: (String) async throws -> Void
     ) async throws -> PasspointSetupResult {
         guard !Self.setupInProgress else {
             throw PasspointSetupFailure(stage: .preflight, underlyingError: PasspointSetupError.setupInProgress)
@@ -97,7 +118,7 @@ public struct PasspointProvisioner: Sendable {
         Self.setupInProgress = true
         defer { Self.setupInProgress = false }
         return try await setupWiFi(
-            venueID: venueID, authorizeVenueAccess: authorizeVenueAccess,
+            authorizeOrganizationAccess: authorizeOrganizationAccess,
             preflight: PasspointNativeInstaller.preflight
         ) { issued in
             let publicKey = try await vault.eapPublicKey(scope: scope, issuance: issued)
@@ -107,23 +128,22 @@ public struct PasspointProvisioner: Sendable {
 
     @MainActor
     func setupWiFi(
-        venueID: String, authorizeVenueAccess: (String, String) async throws -> Void,
+        authorizeOrganizationAccess: (String) async throws -> Void,
         preflight: () throws -> Void,
         install: (Passpoint.Issuance) async throws -> PasspointSetupResult.Configuration
     ) async throws -> PasspointSetupResult {
         var stage = PasspointSetupFailure.Stage.preflight
+        var enrollmentID: String?
         do {
-            guard !venueID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw PasspointSetupError.invalidVenue
-            }
             try preflight()
             try Task.checkCancellation()
             stage = .issuance
             let issued = try await issue()
+            enrollmentID = issued.enrollmentId
             guard issued.credential.notAfter > Date() else { throw PasspointSetupError.credentialExpired }
             try Task.checkCancellation()
-            stage = .venueAccess
-            try await authorizeVenueAccess(issued.enrollmentId, venueID)
+            stage = .organizationAccess
+            try await authorizeOrganizationAccess(issued.enrollmentId)
             try Task.checkCancellation()
             stage = .installation
             let configuration = try await install(issued)
@@ -131,7 +151,7 @@ public struct PasspointProvisioner: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
-            throw PasspointSetupFailure(stage: stage, underlyingError: error)
+            throw PasspointSetupFailure(stage: stage, underlyingError: error, enrollmentID: enrollmentID)
         }
     }
 

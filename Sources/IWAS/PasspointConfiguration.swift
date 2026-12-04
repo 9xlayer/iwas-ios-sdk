@@ -7,6 +7,9 @@ public struct PasspointConfiguration: Sendable {
     public let venueAccessEndpoint: String
     public let venueID: String?
 
+    /// App backend URL for organization Wi-Fi access. Accepts the legacy JSON key too.
+    public var organizationAccessEndpoint: String { venueAccessEndpoint }
+
     public enum Error: Swift.Error, Equatable, Sendable, LocalizedError {
         case missingResource(String)
         case unreadableResource(String)
@@ -61,14 +64,18 @@ public struct PasspointConfiguration: Sendable {
            venueID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw Error.invalidField("venueID")
         }
+        guard let accessEndpoint = payload.organizationAccessEndpoint ?? payload.venueAccessEndpoint else {
+            throw Error.invalidJSON
+        }
+        let accessField = payload.organizationAccessEndpoint == nil ? "venueAccessEndpoint" : "organizationAccessEndpoint"
         let grant = try Self.httpsEndpoint(payload.grantEndpoint, field: "grantEndpoint")
-        let venue = try Self.httpsEndpoint(payload.venueAccessEndpoint, field: "venueAccessEndpoint")
-        guard grant.host?.lowercased() == venue.host?.lowercased(),
-              (grant.port ?? 443) == (venue.port ?? 443) else {
+        let access = try Self.httpsEndpoint(accessEndpoint, field: accessField)
+        guard grant.host?.lowercased() == access.host?.lowercased(),
+              (grant.port ?? 443) == (access.port ?? 443) else {
             throw Error.mismatchedBackendOrigin
         }
         grantEndpoint = payload.grantEndpoint
-        venueAccessEndpoint = payload.venueAccessEndpoint
+        venueAccessEndpoint = accessEndpoint
         venueID = payload.venueID
     }
 
@@ -90,7 +97,8 @@ public struct PasspointConfiguration: Sendable {
     private struct Payload: Decodable {
         let environment: String
         let grantEndpoint: String
-        let venueAccessEndpoint: String
+        let organizationAccessEndpoint: String?
+        let venueAccessEndpoint: String?
         let venueID: String?
     }
 }

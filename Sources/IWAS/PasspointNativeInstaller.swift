@@ -15,19 +15,26 @@ public struct PasspointSetupFailure: LocalizedError, Sendable {
     public enum Stage: String, Sendable {
         case preflight
         case issuance
-        case venueAccess
+        case organizationAccess
         case installation
     }
 
     public let stage: Stage
     public let underlyingError: any Error
+    public let enrollmentID: String?
+
+    init(stage: Stage, underlyingError: any Error, enrollmentID: String? = nil) {
+        self.stage = stage
+        self.underlyingError = underlyingError
+        self.enrollmentID = enrollmentID
+    }
 
     public var errorDescription: String? {
         if let cause = underlyingError as? PasspointSetupError { return cause.errorDescription }
         switch stage {
         case .preflight: return "Wi-Fi setup could not start."
         case .issuance: return "The Passpoint credential could not be issued."
-        case .venueAccess: return "The backend could not grant access to the venue."
+        case .organizationAccess: return "The backend could not grant organization Wi-Fi access."
         case .installation: return "iOS could not apply the Wi-Fi configuration."
         }
     }
@@ -35,8 +42,8 @@ public struct PasspointSetupFailure: LocalizedError, Sendable {
 
 public enum PasspointSetupError: LocalizedError, Equatable, Sendable {
     case unsupportedPlatform
-    case invalidVenue
     case setupInProgress
+    case missingOrganizationAccessProvider
     case appNotInForeground
     case missingKeychainConfiguration
     case keychainFailure(Int)
@@ -49,7 +56,7 @@ public enum PasspointSetupError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .unsupportedPlatform: "Wi-Fi installation requires a signed app on a physical iPhone."
-        case .invalidVenue: "Choose a venue before setting up Wi-Fi."
+        case .missingOrganizationAccessProvider: "Configure an organization Wi-Fi access provider."
         case .setupInProgress: "Wi-Fi setup is already in progress."
         case .appNotInForeground: "Open the app and try installing Wi-Fi again."
         case .missingKeychainConfiguration: "The app is missing its Network Extension Keychain group."

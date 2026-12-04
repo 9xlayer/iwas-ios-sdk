@@ -13,9 +13,8 @@ private struct DemoView: View {
     @State private var configuration: PasspointConfiguration?
     @State private var configurationError: String?
     @State private var session: PasspointProvisioner?
-    @State private var backend: DemoBackend?
     @State private var issuedHomeSP: String?
-    @State private var venueAccessStatus = "Not requested"
+    @State private var organizationAccessStatus = "Not requested"
     @State private var enrollmentStatus = "Not checked"
     @State private var installationStatus = "Not started"
     @State private var enrollmentID: String?
@@ -27,20 +26,20 @@ private struct DemoView: View {
         NavigationStack {
             Form {
                 Section("Sandbox session") {
-                    if let configuration {
-                        Text("Venue ID: \(configuration.venueID ?? "Missing from PasspointConfig.json")")
+                    if configuration != nil {
+                        Text("Configuration loaded")
                     } else {
                         Text(configurationError ?? "Loading PasspointConfig.json…")
                     }
                     Button("Start session", action: startSession)
-                        .disabled(configuration?.venueID == nil)
+                        .disabled(configuration == nil)
                 }
                 .disabled(session != nil)
 
-                if let session, let backend {
+                if let session {
                     Section("Enrollment") {
                         Button("Install Wi-Fi") {
-                            run { try await installWiFi(using: session, backend: backend) }
+                            run { try await installWiFi(using: session) }
                         }
                         Toggle("Read after revocation", isOn: $afterRevocation)
                         Button("Refresh status") {
@@ -66,10 +65,9 @@ private struct DemoView: View {
                         }
                         Button("End session", role: .destructive) {
                             self.session = nil
-                            self.backend = nil
                             enrollmentID = nil
                             issuedHomeSP = nil
-                            venueAccessStatus = "Not requested"
+                            organizationAccessStatus = "Not requested"
                             enrollmentStatus = "Not checked"
                             installationStatus = "Not started"
                             afterRevocation = false
@@ -83,7 +81,7 @@ private struct DemoView: View {
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message) }
                     Text(issuedHomeSP.map { "Issuance: issued for \($0)" } ?? (enrollmentID == nil ? "Issuance: not started" : "Issuance: issued"))
-                    Text("Venue access (\(venueID.isEmpty ? "—" : venueID)): \(venueAccessStatus)")
+                    Text("Organization access: \(organizationAccessStatus)")
                     Text("IWAS enrollment: \(enrollmentStatus)")
                     Text("Profile installation: \(installationStatus)")
                 }
@@ -102,20 +100,16 @@ private struct DemoView: View {
             }
             configurationError = nil
             configuration = loaded
-            message = loaded.venueID == nil ? "Set venueID in PasspointConfig.json and rebuild the demo." : ""
+            message = ""
         } catch {
             configuration = nil
             configurationError = error.localizedDescription
         }
     }
 
-    private var venueID: String {
-        configuration?.venueID ?? ""
-    }
-
     private func startSession() {
         do {
-            guard let configuration, configuration.venueID != nil else { return }
+            guard let configuration else { return }
             let environment = ProcessInfo.processInfo.environment
             guard let accountScope = environment["IWAS_DEMO_ACCOUNT_SCOPE"],
                   !accountScope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -125,34 +119,29 @@ private struct DemoView: View {
             }
             let backend = try DemoBackend(
                 grantEndpoint: configuration.grantEndpoint,
-                venueAccessEndpoint: configuration.venueAccessEndpoint,
+                organizationAccessEndpoint: configuration.organizationAccessEndpoint,
                 token: loginToken
             )
-            session = try PasspointProvisioner.configure(accountScope: accountScope) {
-                try await backend.grant(for: $0)
+            session = try PasspointProvisioner.configure(
+                accountScope: accountScope,
+                organizationAccessProvider: { enrollmentID in
+                    try await backend.authorizeOrganization(enrollmentID: enrollmentID)
+                }
+            ) { request in
+                try await backend.grant(for: request)
             }
-            self.backend = backend
             message = "Sandbox session started."
         } catch {
             message = "Enter a valid account scope and an app session token without whitespace."
         }
     }
 
-    private func installWiFi(using session: PasspointProvisioner, backend: DemoBackend) async throws {
+    private func installWiFi(using session: PasspointProvisioner) async throws {
         installationStatus = "Preparing…"
         do {
-            let result = try await session.setupWiFi(venueID: venueID) { enrollmentID, venueID in
-                self.enrollmentID = enrollmentID
-                venueAccessStatus = "Requesting…"
-                do {
-                    let access = try await backend.authorizeVenue(enrollmentID: enrollmentID, venueID: venueID)
-                    venueAccessStatus = access.status.rawValue
-                    installationStatus = "Waiting for iOS…"
-                } catch {
-                    venueAccessStatus = "Request failed"
-                    throw error
-                }
-            }
+            let result = try await session.setupWiFi()
+            enrollmentID = result.issuance.enrollmentId
+            organizationAccessStatus = "GRANTED"
             issuedHomeSP = result.issuance.profile.homeSp
             switch result.configuration {
             case .applied:
@@ -161,6 +150,9 @@ private struct DemoView: View {
                 installationStatus = "Already associated. Credential confirmation pending."
             }
         } catch let failure as PasspointSetupFailure {
+            if let id = failure.enrollmentID { enrollmentID = id }
+            if failure.stage == .installation { organizationAccessStatus = "GRANTED" }
+            if failure.stage == .organizationAccess { organizationAccessStatus = "Request failed" }
             installationStatus = failure.stage == .installation ? failure.localizedDescription : "Not applied"
             throw failure
         } catch {
@@ -223,20 +215,20 @@ private struct DemoBackend: Sendable {
     }
 
     private let grantEndpoint: URL
-    private let venueAccessEndpoint: URL
+    private let organizationAccessEndpoint: URL
     private let token: String
     private let session: URLSession
 
-    init(grantEndpoint: String, venueAccessEndpoint: String, token: String) throws {
+    init(grantEndpoint: String, organizationAccessEndpoint: String, token: String) throws {
         let grant = try Self.httpsEndpoint(grantEndpoint)
-        let venue = try Self.httpsEndpoint(venueAccessEndpoint)
-        guard grant.host?.lowercased() == venue.host?.lowercased(),
-              (grant.port ?? 443) == (venue.port ?? 443),
+        let access = try Self.httpsEndpoint(organizationAccessEndpoint)
+        guard grant.host?.lowercased() == access.host?.lowercased(),
+              (grant.port ?? 443) == (access.port ?? 443),
               !token.isEmpty, token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
             throw Failure.invalidConfiguration
         }
         self.grantEndpoint = grant
-        self.venueAccessEndpoint = venue
+        self.organizationAccessEndpoint = access
         self.token = token
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
@@ -262,14 +254,13 @@ private struct DemoBackend: Sendable {
         return reply.token
     }
 
-    func authorizeVenue(enrollmentID: String, venueID: String) async throws -> VenueAccessReply {
-        let reply: VenueAccessReply = try await post(to: venueAccessEndpoint, body: VenueAccessBody(
-            enrollmentId: enrollmentID, venueId: venueID
+    func authorizeOrganization(enrollmentID: String) async throws {
+        let reply: OrganizationAccessReply = try await post(to: organizationAccessEndpoint, body: OrganizationAccessBody(
+            enrollmentId: enrollmentID
         ))
-        guard reply.enrollmentId == enrollmentID, reply.venueId == venueID else {
+        guard reply.enrollmentId == enrollmentID, reply.scope == "ORGANIZATION" else {
             throw Failure.invalidResponse
         }
-        return reply
     }
 
     private func post<Body: Encodable, Reply: Decodable>(to endpoint: URL, body: Body) async throws -> Reply {
@@ -287,18 +278,17 @@ private struct DemoBackend: Sendable {
         return reply
     }
 
-    private struct VenueAccessBody: Encodable {
+    private struct OrganizationAccessBody: Encodable {
         let enrollmentId: String
-        let venueId: String
     }
 
-    struct VenueAccessReply: Decodable {
+    struct OrganizationAccessReply: Decodable {
         enum Status: String, Decodable {
             case granted = "GRANTED"
         }
 
         let enrollmentId: String
-        let venueId: String
+        let scope: String
         let status: Status
     }
 
