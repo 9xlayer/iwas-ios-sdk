@@ -1,16 +1,31 @@
 # Passpoint sandbox demo
 
-This SwiftUI app shows how to reuse one `PasspointProvisioner` for first credential issuance, venue access, and enrollment reads. It links the local `IWAS` package from the repository root and always uses IWAS sandbox (staging).
+This SwiftUI app shows how to reuse one `PasspointProvisioner` for credential issuance, venue access, native Passpoint setup, and enrollment reads. It links the local `IWAS` package from the repository root and always uses IWAS sandbox (staging).
 
 ## Run in Xcode
 
 1. Open `PasspointDemo.xcodeproj` and select the `PasspointDemo` scheme.
 2. Choose an iOS 16 or later simulator to build and launch the UI. For a signed iPhone, assign your development team under **Signing & Capabilities** and use a bundle identifier available to your team.
-3. Enter your HTTPS grant and venue access endpoints on the same origin, the IWAS venue ID, a stable opaque account scope, and a short-lived bearer token from your app's authenticated session. Select **Start session**.
-4. Select **Issue credential and request access**. The demo sends the new enrollment ID and the selected venue ID to your backend. If that request fails, select **Retry venue access** to reuse the issued enrollment. Use **Refresh status** to read the enrollment from IWAS. Enable **Read after revocation** only for a known revoked enrollment.
-5. Select **End session** before changing accounts. The SDK retains its scoped keys and issuance receipt in the Keychain.
+3. Replace `Resources/PasspointConfig.json` with a sandbox export that includes `venueID`. Provide `IWAS_DEMO_ACCOUNT_SCOPE` and `IWAS_DEMO_SESSION_TOKEN` in your local Xcode Run scheme environment, then build, run, and select **Start session**. Keep the token out of shared schemes and version control.
+4. On a signed iPhone, select **Install Wi-Fi** and respond to the iOS prompt. If a step fails or you decline the prompt, select **Install Wi-Fi** again. The SDK reuses the issued credential. Use **Refresh status** to read the enrollment from IWAS. Enable **Read after revocation** only for a known revoked enrollment.
+5. Select **End session** before changing accounts. To change configuration, edit the JSON file and rebuild the app. The SDK retains its scoped keys and issuance receipt in the Keychain.
 
-The simulator build checks integration with the package. Use a signed device to exercise device Keychain behavior. The result section shows credential issuance, the backend venue access result, and the latest IWAS enrollment read separately. Native profile installation and physical EAP-TLS verification are pending.
+## JSON configuration
+
+`Resources/PasspointConfig.json` is included in the demo app's resources. The file uses this format.
+
+```json
+{
+    "environment": "sandbox",
+    "grantEndpoint": "https://your-backend.example/passpoint/grant",
+    "venueAccessEndpoint": "https://your-backend.example/passpoint/access",
+    "venueID": "123"
+}
+```
+
+Both endpoints must use HTTPS and share the same host and port. The demo uses `sandbox` and requires `venueID` for this demo. It loads the resource at launch and calls `PasspointProvisioner.configure(accountScope:grantProvider:)` when you select Start session. The demo reports a missing bundle resource immediately and disables Start session. Session credentials stay outside the bundle. Setup starts when you select **Install Wi-Fi**.
+
+The simulator can run the UI and reports that native installation requires a physical iPhone. The app displays the issuance, venue entitlement, iOS installation and IWAS enrollment separately. Use the [signed iPhone runbook](HARDWARE-TEST.md) to capture EAP-TLS evidence.
 
 ## Connect your backend
 
@@ -53,4 +68,4 @@ Authorize the authenticated customer for the enrollment and venue. Your backend 
 }
 ```
 
-The demo verifies that the response identifies the requested enrollment and venue. Respond with non-2xx when the request fails. Make repeated requests for the same enrollment and venue safe to retry. A successful response confirms the venue entitlement.
+For a different backend response shape, implement the two callbacks using the [adapter example](../../README.md#adapt-an-existing-backend). The demo verifies that the response identifies the requested enrollment and venue. Respond with non-2xx when the request fails. Make repeated requests for the same enrollment and venue safe to retry. A successful response confirms the venue entitlement.

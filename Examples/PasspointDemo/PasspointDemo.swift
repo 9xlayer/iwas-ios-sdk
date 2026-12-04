@@ -10,16 +10,14 @@ struct PasspointDemoApp: App {
 }
 
 private struct DemoView: View {
-    @State private var grantEndpoint = ""
-    @State private var venueAccessEndpoint = ""
-    @State private var venueID = ""
-    @State private var accountScope = ""
-    @State private var loginToken = ""
+    @State private var configuration: PasspointConfiguration?
+    @State private var configurationError: String?
     @State private var session: PasspointProvisioner?
     @State private var backend: DemoBackend?
     @State private var issuedHomeSP: String?
     @State private var venueAccessStatus = "Not requested"
     @State private var enrollmentStatus = "Not checked"
+    @State private var installationStatus = "Not started"
     @State private var enrollmentID: String?
     @State private var message = ""
     @State private var busy = false
@@ -29,42 +27,21 @@ private struct DemoView: View {
         NavigationStack {
             Form {
                 Section("Sandbox session") {
-                    TextField("HTTPS grant endpoint", text: $grantEndpoint)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("HTTPS venue access endpoint", text: $venueAccessEndpoint)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("IWAS venue ID", text: $venueID)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("Opaque account scope", text: $accountScope)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("App session bearer token", text: $loginToken)
-                        .textInputAutocapitalization(.never)
+                    if let configuration {
+                        Text("Venue ID: \(configuration.venueID ?? "Missing from PasspointConfig.json")")
+                    } else {
+                        Text(configurationError ?? "Loading PasspointConfig.json…")
+                    }
                     Button("Start session", action: startSession)
+                        .disabled(configuration?.venueID == nil)
                 }
                 .disabled(session != nil)
 
                 if let session, let backend {
                     Section("Enrollment") {
-                        Button("Issue credential and request access") {
-                            run {
-                                let receipt = try await session.issue()
-                                enrollmentID = receipt.enrollmentId
-                                issuedHomeSP = receipt.profile.homeSp
-                                try await requestVenueAccess(backend, enrollmentID: receipt.enrollmentId)
-                            }
+                        Button("Install Wi-Fi") {
+                            run { try await installWiFi(using: session, backend: backend) }
                         }
-                        .disabled(enrollmentID != nil)
-                        Button("Retry venue access") {
-                            guard let enrollmentID else { return }
-                            run { try await requestVenueAccess(backend, enrollmentID: enrollmentID) }
-                        }
-                        .disabled(enrollmentID == nil || venueAccessStatus == "GRANTED")
                         Toggle("Read after revocation", isOn: $afterRevocation)
                         Button("Refresh status") {
                             guard let enrollmentID else { return }
@@ -94,6 +71,7 @@ private struct DemoView: View {
                             issuedHomeSP = nil
                             venueAccessStatus = "Not requested"
                             enrollmentStatus = "Not checked"
+                            installationStatus = "Not started"
                             afterRevocation = false
                             message = ""
                         }
@@ -104,43 +82,103 @@ private struct DemoView: View {
                 Section("Result") {
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message) }
-                    Text(issuedHomeSP.map { "Issuance: issued for \($0)" } ?? "Issuance: not started")
-                    Text("Venue access (\(venueID)): \(venueAccessStatus)")
+                    Text(issuedHomeSP.map { "Issuance: issued for \($0)" } ?? (enrollmentID == nil ? "Issuance: not started" : "Issuance: issued"))
+                    Text("Venue access (\(venueID.isEmpty ? "—" : venueID)): \(venueAccessStatus)")
                     Text("IWAS enrollment: \(enrollmentStatus)")
-                    Text("Profile installation: not available in this demo.")
+                    Text("Profile installation: \(installationStatus)")
                 }
             }
             .navigationTitle("IWAS Passpoint")
         }
+        .task { loadConfiguration() }
+    }
+
+    private func loadConfiguration() {
+        guard session == nil else { return }
+        do {
+            let loaded = try PasspointConfiguration.load()
+            guard loaded.environment == .sandbox else {
+                throw PasspointConfiguration.Error.invalidField("environment (demo requires sandbox)")
+            }
+            configurationError = nil
+            configuration = loaded
+            message = loaded.venueID == nil ? "Set venueID in PasspointConfig.json and rebuild the demo." : ""
+        } catch {
+            configuration = nil
+            configurationError = error.localizedDescription
+        }
+    }
+
+    private var venueID: String {
+        configuration?.venueID ?? ""
     }
 
     private func startSession() {
         do {
-            guard !venueID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw DemoBackend.Failure.invalidConfiguration
+            guard let configuration, configuration.venueID != nil else { return }
+            let environment = ProcessInfo.processInfo.environment
+            guard let accountScope = environment["IWAS_DEMO_ACCOUNT_SCOPE"],
+                  !accountScope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let loginToken = environment["IWAS_DEMO_SESSION_TOKEN"], !loginToken.isEmpty else {
+                message = "Set IWAS_DEMO_ACCOUNT_SCOPE and IWAS_DEMO_SESSION_TOKEN in your local Xcode Run scheme."
+                return
             }
             let backend = try DemoBackend(
-                grantEndpoint: grantEndpoint, venueAccessEndpoint: venueAccessEndpoint, token: loginToken
+                grantEndpoint: configuration.grantEndpoint,
+                venueAccessEndpoint: configuration.venueAccessEndpoint,
+                token: loginToken
             )
-            session = try PasspointProvisioner(environment: .sandbox, accountScope: accountScope) {
+            session = try PasspointProvisioner.configure(accountScope: accountScope) {
                 try await backend.grant(for: $0)
             }
             self.backend = backend
-            loginToken = ""
             message = "Sandbox session started."
         } catch {
-            message = "Enter two HTTPS endpoints on the same backend, a venue ID, an account scope, and a session token."
+            message = "Enter a valid account scope and an app session token without whitespace."
         }
     }
 
-    private func requestVenueAccess(_ backend: DemoBackend, enrollmentID: String) async throws {
-        venueAccessStatus = "Requesting…"
+    private func installWiFi(using session: PasspointProvisioner, backend: DemoBackend) async throws {
+        installationStatus = "Preparing…"
         do {
-            let access = try await backend.authorizeVenue(enrollmentID: enrollmentID, venueID: venueID)
-            venueAccessStatus = access.status.rawValue
+            let result = try await session.setupWiFi(venueID: venueID) { enrollmentID, venueID in
+                self.enrollmentID = enrollmentID
+                venueAccessStatus = "Requesting…"
+                do {
+                    let access = try await backend.authorizeVenue(enrollmentID: enrollmentID, venueID: venueID)
+                    venueAccessStatus = access.status.rawValue
+                    installationStatus = "Waiting for iOS…"
+                } catch {
+                    venueAccessStatus = "Request failed"
+                    throw error
+                }
+            }
+            issuedHomeSP = result.issuance.profile.homeSp
+            switch result.configuration {
+            case .applied:
+                installationStatus = "Applied. EAP-TLS connection unverified."
+            case .alreadyAssociated:
+                installationStatus = "Already associated. Credential confirmation pending."
+            }
+        } catch let failure as PasspointSetupFailure {
+            installationStatus = failure.stage == .installation ? failure.localizedDescription : "Not applied"
+            throw failure
         } catch {
-            venueAccessStatus = "Request failed"
+            installationStatus = "Setup incomplete. Tap Install Wi-Fi to retry."
             throw error
+        }
+    }
+
+    private func setupMessage(_ failure: PasspointSetupFailure) -> String {
+        let prefix = "Setup [\(failure.stage.rawValue)]"
+        switch failure.underlyingError {
+        case let response as Passpoint.HTTPFailure:
+            let trace = response.traceId.map { " Trace ID: \($0)." } ?? ""
+            return "\(prefix): IWAS returned HTTP \(response.status).\(trace)"
+        case let backend as DemoBackend.Failure:
+            return "\(prefix): \(backend.userMessage)"
+        default:
+            return "\(prefix): \(failure.localizedDescription)"
         }
     }
 
@@ -151,6 +189,8 @@ private struct DemoView: View {
             defer { busy = false }
             do {
                 try await operation()
+            } catch let failure as PasspointSetupFailure {
+                message = setupMessage(failure)
             } catch let failure as Passpoint.HTTPFailure {
                 let code = failure.code ?? "HTTP_ERROR"
                 let trace = failure.traceId.map { " Trace ID: \($0)." } ?? ""
@@ -165,6 +205,7 @@ private struct DemoView: View {
         }
     }
 }
+
 
 private struct DemoBackend: Sendable {
     enum Failure: Error {

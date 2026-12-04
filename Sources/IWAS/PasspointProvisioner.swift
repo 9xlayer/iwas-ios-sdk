@@ -33,6 +33,22 @@ public struct PasspointProvisioner: Sendable {
     private let grantProvider: GrantProvider
     private let vault: PasspointVault
     private let transport: PasspointClient.Transport
+    @MainActor private static var setupInProgress = false
+
+    /// Loads PasspointConfig.json from the host app bundle and creates an account-scoped client.
+    /// Supply the signed-in customer’s stable opaque account scope at runtime.
+    /// The grant provider is called only by an operation such as issue() or enrollment().
+    public static func configure(
+        bundle: Bundle = .main, resourceName: String = "PasspointConfig",
+        accountScope: String, grantProvider: @escaping GrantProvider
+    ) throws -> Self {
+        let configuration = try PasspointConfiguration.load(bundle: bundle, resourceName: resourceName)
+        return try Self(
+            environment: configuration.environment,
+            accountScope: accountScope,
+            grantProvider: grantProvider
+        )
+    }
 
     /// Use a stable opaque account scope, unique to the signed-in tenant and customer.
     public init(
@@ -49,7 +65,7 @@ public struct PasspointProvisioner: Sendable {
         grantProvider: @escaping GrantProvider, vault: PasspointVault,
         transport: @escaping PasspointClient.Transport
     ) throws {
-        guard !accountScope.isEmpty else { throw Error.invalidAccountScope }
+        guard !accountScope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Error.invalidAccountScope }
         self.environment = environment
         self.scope = environment.storageNamespace + "." + SHA256.hash(data: Data(accountScope.utf8))
             .map { String(format: "%02x", $0) }.joined()
@@ -67,6 +83,56 @@ public struct PasspointProvisioner: Sendable {
         let receipt = try await client.issue(grant: grant, intent: pending.intent)
         try await vault.completeIssue(scope: scope, id: pending.intent.idempotencyKey, receipt: receipt)
         return receipt
+    }
+
+    /// Call from a user action while the app is in the foreground.
+    /// The authorization closure receives the issued enrollment ID and the selected venue ID.
+    @MainActor
+    public func setupWiFi(
+        venueID: String, authorizeVenueAccess: (String, String) async throws -> Void
+    ) async throws -> PasspointSetupResult {
+        guard !Self.setupInProgress else {
+            throw PasspointSetupFailure(stage: .preflight, underlyingError: PasspointSetupError.setupInProgress)
+        }
+        Self.setupInProgress = true
+        defer { Self.setupInProgress = false }
+        return try await setupWiFi(
+            venueID: venueID, authorizeVenueAccess: authorizeVenueAccess,
+            preflight: PasspointNativeInstaller.preflight
+        ) { issued in
+            let publicKey = try await vault.eapPublicKey(scope: scope, issuance: issued)
+            return try await PasspointNativeInstaller.apply(issued, eapPublicKey: publicKey)
+        }
+    }
+
+    @MainActor
+    func setupWiFi(
+        venueID: String, authorizeVenueAccess: (String, String) async throws -> Void,
+        preflight: () throws -> Void,
+        install: (Passpoint.Issuance) async throws -> PasspointSetupResult.Configuration
+    ) async throws -> PasspointSetupResult {
+        var stage = PasspointSetupFailure.Stage.preflight
+        do {
+            guard !venueID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw PasspointSetupError.invalidVenue
+            }
+            try preflight()
+            try Task.checkCancellation()
+            stage = .issuance
+            let issued = try await issue()
+            guard issued.credential.notAfter > Date() else { throw PasspointSetupError.credentialExpired }
+            try Task.checkCancellation()
+            stage = .venueAccess
+            try await authorizeVenueAccess(issued.enrollmentId, venueID)
+            try Task.checkCancellation()
+            stage = .installation
+            let configuration = try await install(issued)
+            return PasspointSetupResult(issuance: issued, configuration: configuration)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw PasspointSetupFailure(stage: stage, underlyingError: error)
+        }
     }
 
     public func enrollment(enrollmentID: String, afterRevocation: Bool = false) async throws -> Passpoint.Enrollment {
@@ -132,7 +198,7 @@ actor PasspointVault {
 
         let identity = try identity(for: loadOrCreateKey(tag: installationTag(scope)), tag: installationTag(scope))
         let id = UUID()
-        let eap = PasspointDeviceKey(reference: try store.createKey(tag: eapTag(scope, id)))
+        let eap = PasspointDeviceKey(reference: try store.createEAPKey(tag: eapTag(scope, id)))
         let csr = try PasspointCSR.make(publicKey: eap.publicKeyBytes(), sign: eap.sign)
         let record = IssueRecord(id: id, createdAt: now(), csr: csr, receipt: nil)
         try store.saveRecord(JSONEncoder().encode(record), tag: recordTag, replacing: false)
@@ -146,6 +212,17 @@ actor PasspointVault {
         guard record.id == id else { throw PasspointProvisioner.Error.invalidRecord }
         record.receipt = receipt
         try store.saveRecord(JSONEncoder().encode(record), tag: tag, replacing: true)
+    }
+
+    func eapPublicKey(scope: String, issuance: Passpoint.Issuance) throws -> Data {
+        guard let data = try store.record(tag: scope + ".issue"),
+              let record = try? JSONDecoder().decode(IssueRecord.self, from: data),
+              record.receipt?.enrollmentId == issuance.enrollmentId,
+              record.receipt?.credential.credentialId == issuance.credential.credentialId,
+              let key = try store.key(tag: eapTag(scope, record.id)) else {
+            throw PasspointSetupError.identityUnavailable
+        }
+        return try PasspointDeviceKey(reference: key).publicKeyBytes()
     }
 
     func existingIdentity(scope: String) throws -> Identity {

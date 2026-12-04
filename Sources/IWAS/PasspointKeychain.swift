@@ -4,8 +4,13 @@ import Security
 protocol PasspointKeyStore: Sendable {
     func key(tag: String) throws -> SecKey?
     func createKey(tag: String) throws -> SecKey
+    func createEAPKey(tag: String) throws -> SecKey
     func record(tag: String) throws -> Data?
     func saveRecord(_ data: Data, tag: String, replacing: Bool) throws
+}
+
+extension PasspointKeyStore {
+    func createEAPKey(tag: String) throws -> SecKey { try createKey(tag: tag) }
 }
 
 struct PasspointKeychain: PasspointKeyStore {
@@ -24,15 +29,29 @@ struct PasspointKeychain: PasspointKeyStore {
     }
 
     func createKey(tag: String) throws -> SecKey {
+        try createKey(tag: tag, accessGroup: nil)
+    }
+
+    func createEAPKey(tag: String) throws -> SecKey {
+        #if os(iOS) && !targetEnvironment(simulator)
+        try createKey(tag: tag, accessGroup: PasspointNativeInstaller.configuredAccessGroup)
+        #else
+        try createKey(tag: tag)
+        #endif
+    }
+
+    private func createKey(tag: String, accessGroup: String?) throws -> SecKey {
+        var privateAttributes: [CFString: Any] = [
+            kSecAttrIsPermanent: true,
+            kSecAttrApplicationTag: Data(tag.utf8),
+            kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
+        if let accessGroup { privateAttributes[kSecAttrAccessGroup] = accessGroup }
         let attrs: [CFString: Any] = [
             kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeySizeInBits: 256,
             kSecUseDataProtectionKeychain: true,
-            kSecPrivateKeyAttrs: [
-                kSecAttrIsPermanent: true,
-                kSecAttrApplicationTag: Data(tag.utf8),
-                kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-            ] as [CFString: Any],
+            kSecPrivateKeyAttrs: privateAttributes,
         ]
         var error: Unmanaged<CFError>?
         if let key = SecKeyCreateRandomKey(attrs as CFDictionary, &error) { return key }

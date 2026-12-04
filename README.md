@@ -6,6 +6,33 @@ Use `IWAS` to issue a Passpoint profile and its EAP-TLS credential from your iOS
 
 In Xcode, select **File > Add Package Dependencies** and add the package checkout using **Add Local**. If using a hosted release, enter its repository URL and select the release version. Add the `IWAS` library to your app target. The package requires iOS 15 or later and a Swift 6.4 or later toolchain.
 
+## Configure from a JSON file
+
+Export `PasspointConfig.json` from IWAS and add it to your app target's **Copy Bundle Resources**. IWAS reads it from `Bundle.main`; apps do not need to implement file loading or JSON decoding.
+
+```json
+{
+    "environment": "sandbox",
+    "grantEndpoint": "https://your-backend.example/passpoint/grant",
+    "venueAccessEndpoint": "https://your-backend.example/passpoint/access",
+    "venueID": "123"
+}
+```
+
+After sign-in, create an account-scoped client using the bundled configuration and the authenticated customer’s stable opaque scope.
+
+```swift
+let client = try PasspointProvisioner.configure(accountScope: accountScope) { request in
+    try await fetchGrantFromBackend(request)
+}
+```
+
+The grant provider is your app's existing authenticated backend integration. Configuration does not request a grant, create device keys, or issue a credential. Those actions start when you call `issue()`. Keep the returned client in your authenticated app session.
+
+Use `try PasspointConfiguration.load()` when your backend integration needs the configured endpoints or venue ID. To load a different resource, pass `bundle:` and `resourceName:` (without the `.json` extension) to either API. SDK validation reports missing resources, invalid JSON, unsupported environments, empty fields, invalid HTTPS endpoints, and mismatched backend origins. Error messages do not include configuration values.
+
+The `venueID` field is optional. When it is absent, select the venue at runtime before requesting venue access. Keep customer account scopes and session tokens in your authenticated app session, and keep tenant server credentials on your backend. The SDK accepts `sandbox` and `production`. The demo uses sandbox.
+
 ## 2. Create the client after sign-in
 
 Create a `PasspointProvisioner` in your sign-in success handler. Keep that instance in your authenticated app session and pass it to any screen that needs Wi-Fi access. Create a new instance when the account or environment changes. The SDK methods below are instance methods.
@@ -176,10 +203,94 @@ The issuance result contains `profile`, `credential`, and `enrollmentId`. The SD
 
 After a lost response, retry `issue()` with the same account scope. The SDK reuses the original issuance intent. If it returns `reconciliationRequired`, ask your backend to reconcile the original enrollment.
 
-**Issuance and installation are separate.** This version returns the profile and credential. Installing the profile into iOS Wi-Fi settings is pending.
+## Adapt an existing backend
+
+The [demo](Examples/PasspointDemo/README.md#connect-your-backend) defines a reference JSON format. When your backend returns different JSON, decode it in your app and adapt the result to the two Swift callbacks. `PasspointConfig.json` can supply endpoint URLs. Your app's authenticated HTTP client owns the request and response mapping.
+
+For example, suppose the grant route returns `{"data":{"access_token":"..."}}` and the venue route returns `{"allowed":false}` on a business denial, even with HTTP 200.
+
+```swift
+enum MerchantPasspointError: Error {
+    case httpStatus(Int)
+    case missingGrant
+    case venueAccessDenied
+}
+
+private struct MerchantGrantResponse: Decodable {
+    struct Payload: Decodable {
+        let accessToken: String
+
+        enum CodingKeys: String, CodingKey {
+            case accessToken = "access_token"
+        }
+    }
+
+    let data: Payload
+}
+
+private struct MerchantVenueResponse: Decodable {
+    let allowed: Bool
+}
+
+func makeMerchantProvisioner(
+    accountScope: String,
+    requestGrant: @escaping @Sendable (PasspointProvisioner.GrantRequest) async throws
+        -> (Data, HTTPURLResponse)
+) throws -> PasspointProvisioner {
+    try PasspointProvisioner.configure(accountScope: accountScope) { request in
+        let (body, response) = try await requestGrant(request)
+        guard (200..<300).contains(response.statusCode) else {
+            throw MerchantPasspointError.httpStatus(response.statusCode)
+        }
+        let grant = try JSONDecoder().decode(MerchantGrantResponse.self, from: body).data.accessToken
+        guard !grant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw MerchantPasspointError.missingGrant
+        }
+        return grant
+    }
+}
+
+@MainActor
+func setupMerchantWiFi(
+    using client: PasspointProvisioner,
+    venueID: String,
+    requestVenueAccess: (String, String) async throws -> (Data, HTTPURLResponse)
+) async throws -> PasspointSetupResult {
+    try await client.setupWiFi(venueID: venueID) { enrollmentID, venueID in
+        let (body, response) = try await requestVenueAccess(enrollmentID, venueID)
+        guard (200..<300).contains(response.statusCode) else {
+            throw MerchantPasspointError.httpStatus(response.statusCode)
+        }
+        let decision = try JSONDecoder().decode(MerchantVenueResponse.self, from: body)
+        guard decision.allowed else {
+            throw MerchantPasspointError.venueAccessDenied
+        }
+    }
+}
+```
+
+Implement `requestGrant` and `requestVenueAccess` with your authenticated backend client. The grant request supplies the public JWK, purpose, environment, and enrollment ID when present. Send both IDs in the venue request and verify echoed IDs if your backend returns them. Return normally from the venue callback only after the backend confirms access for that enrollment and venue. For HTTP 200 with `allowed: false`, `setupWiFi` throws `PasspointSetupFailure` at `.venueAccess` with `MerchantPasspointError.venueAccessDenied` as the underlying error. The SDK skips iOS installation.
+
+## Install Passpoint on iPhone
+
+Enable **Hotspot Configuration** and **Keychain Sharing** for your signed app target. Include `$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)` as the default group and add the Network Extension group, for example `$(AppIdentifierPrefix)com.apple.networkextensionsharing`. Set the Info.plist string `IWASNetworkExtensionKeychainGroup` to the same fully expanded Network Extension group used by your signature. See the [sample entitlements](Examples/PasspointDemo/PasspointDemo.entitlements) and [iPhone runbook](Examples/PasspointDemo/HARDWARE-TEST.md).
+
+From a button action in your foreground app, call `setupWiFi` on the same provisioner used throughout the authenticated session. The callback is your app's authenticated venue access call and completes after the backend confirms access.
+
+```swift
+@MainActor
+func installWiFi(
+    using client: PasspointProvisioner,
+    venueID: String,
+    authorizeVenueAccess: (String, String) async throws -> Void
+) async throws -> PasspointSetupResult {
+    try await client.setupWiFi(
+        venueID: venueID,
+        authorizeVenueAccess: authorizeVenueAccess
+    )
+}
+```
+
+iOS presents the consent prompt as part of applying the configuration. Catch `PasspointSetupFailure` and inspect `stage` and `underlyingError`. For example, `stage == .installation` with an underlying `PasspointSetupError.userDenied` lets the user try again. A missing config file throws `PasspointConfiguration.Error.missingResource` before the provisioner starts. `result.configuration == .applied` reports an applied configuration. `.alreadyAssociated` reports the OS outcome without verifying which credential was used. Confirm EAP-TLS separately. The native flow requires a physical iPhone and a credential issued using the signed app's Network Extension group. A credential issued before enabling the group may require backend recovery and re-enrollment.
 
 [Run the sandbox demo in Xcode](Examples/PasspointDemo/README.md).
-
-## License
-
-Released under the [Apache License 2.0](LICENSE).
