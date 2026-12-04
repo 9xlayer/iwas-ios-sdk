@@ -20,7 +20,6 @@ private struct DemoView: View {
     @State private var enrollmentID: String?
     @State private var message = ""
     @State private var busy = false
-    @State private var afterRevocation = false
 
     var body: some View {
         NavigationStack {
@@ -31,8 +30,6 @@ private struct DemoView: View {
                     } else {
                         Text(configurationError ?? "Loading PasspointConfig.json…")
                     }
-                    Button("Start session", action: startSession)
-                        .disabled(configuration == nil)
                 }
                 .disabled(session != nil)
 
@@ -41,15 +38,13 @@ private struct DemoView: View {
                         Button("Install Wi-Fi") {
                             run { try await installWiFi(using: session) }
                         }
-                        Toggle("Read after revocation", isOn: $afterRevocation)
                         Button("Refresh status") {
                             guard let enrollmentID else { return }
-                            let revoked = afterRevocation
                             run {
                                 enrollmentStatus = "Checking…"
                                 do {
                                     let enrollment = try await session.enrollment(
-                                        enrollmentID: enrollmentID, afterRevocation: revoked
+                                        enrollmentID: enrollmentID
                                     )
                                     enrollmentStatus = enrollment.state.rawValue
                                 } catch {
@@ -62,16 +57,6 @@ private struct DemoView: View {
                         if let enrollmentID {
                             Text("Enrollment ID: \(enrollmentID)")
                                 .textSelection(.enabled)
-                        }
-                        Button("End session", role: .destructive) {
-                            self.session = nil
-                            enrollmentID = nil
-                            issuedHomeSP = nil
-                            organizationAccessStatus = "Not requested"
-                            enrollmentStatus = "Not checked"
-                            installationStatus = "Not started"
-                            afterRevocation = false
-                            message = ""
                         }
                     }
                     .disabled(busy)
@@ -100,7 +85,7 @@ private struct DemoView: View {
             }
             configurationError = nil
             configuration = loaded
-            message = ""
+            startSession()
         } catch {
             configuration = nil
             configurationError = error.localizedDescription

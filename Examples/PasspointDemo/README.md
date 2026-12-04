@@ -6,9 +6,9 @@ This SwiftUI app shows how to reuse one `PasspointProvisioner` for credential is
 
 1. Open `PasspointDemo.xcodeproj` and select the `PasspointDemo` scheme.
 2. Choose an iOS 16 or later simulator to build and launch the UI. For a signed iPhone, assign your development team under **Signing & Capabilities** and use a bundle identifier available to your team.
-3. Replace `Resources/PasspointConfig.json` with a sandbox export. Provide `IWAS_DEMO_ACCOUNT_SCOPE` and `IWAS_DEMO_SESSION_TOKEN` in your local Xcode Run scheme environment, then build, run, and select **Start session**. Keep the token out of shared schemes and version control.
-4. On a signed iPhone, select **Install Wi-Fi** and respond to the iOS prompt. If a step fails or you decline the prompt, select **Install Wi-Fi** again. The SDK reuses the issued credential. Use **Refresh status** to read the enrollment from IWAS. Enable **Read after revocation** only for a known revoked enrollment.
-5. Select **End session** before changing accounts. To change configuration, edit the JSON file and rebuild the app. The SDK retains its scoped keys and issuance receipt in the Keychain.
+3. Replace `Resources/PasspointConfig.json` with a sandbox export. Provide `IWAS_DEMO_ACCOUNT_SCOPE` and `IWAS_DEMO_SESSION_TOKEN` in your local Xcode Run scheme environment, then build and run. The harness starts the session automatically when both values are present. Keep the token out of shared schemes and version control.
+4. On a signed iPhone, select **Install Wi-Fi** and respond to the iOS prompt. If a step fails or you decline the prompt, select **Install Wi-Fi** again. The SDK reuses the issued credential. Use **Refresh status** to read the enrollment from IWAS.
+5. Stop the app before changing the account in the local Run scheme. To change configuration, edit the JSON file and rebuild the app. The SDK retains its scoped keys and issuance receipt in the Keychain.
 
 ## JSON configuration
 
@@ -22,9 +22,9 @@ This SwiftUI app shows how to reuse one `PasspointProvisioner` for credential is
 }
 ```
 
-Both endpoints must use HTTPS and share the same host and port. The demo uses `sandbox`. The SDK accepts the older `venueAccessEndpoint` key when it points to an organization access handler. It loads the resource at launch and calls `PasspointProvisioner.configure(accountScope:grantProvider:)` when you select Start session. The demo reports a missing bundle resource immediately and disables Start session. Session credentials stay outside the bundle. Setup starts when you select **Install Wi-Fi**.
+Both endpoints must use HTTPS and share the same host and port. The demo uses `sandbox`. The SDK accepts the older `venueAccessEndpoint` key when it points to an organization access handler. It loads the resource at launch and calls `PasspointProvisioner.configure(accountScope:grantProvider:)` when local session credentials are available. The demo reports a missing bundle resource immediately. Session credentials stay outside the bundle. The harness accepts an existing session token for provisioning tests. To test sign-in end to end, the host app must acquire that session from the partner backend and provide the authenticated account scope and access token to these callbacks. Setup starts when you select **Install Wi-Fi**.
 
-The simulator can run the UI and reports that native installation requires a physical iPhone. The app displays the issuance, venue entitlement, iOS installation and IWAS enrollment separately. Use the [signed iPhone runbook](HARDWARE-TEST.md) to capture EAP-TLS evidence.
+The simulator can run the UI and reports that native installation requires a physical iPhone. The app displays the issuance, organization access, iOS installation and IWAS enrollment separately. Use the [signed iPhone runbook](HARDWARE-TEST.md) to capture EAP-TLS evidence.
 
 ## Connect your backend
 
