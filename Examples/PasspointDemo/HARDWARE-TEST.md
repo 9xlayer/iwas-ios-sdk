@@ -1,6 +1,6 @@
 # Signed iPhone Passpoint harness
 
-Use a sandbox venue advertised by a qualified test AP, a synthetic tenant account, and the tenant grant and organization access endpoints. Use a fresh test enrollment issued by the signed harness. Existing credentials from a build that stored the EAP key in the default group need an approved recovery or re-enrollment flow.
+Use a sandbox venue advertised by a qualified test AP, a synthetic tenant account, and the tenant grant endpoint. Use a fresh test enrollment issued by the signed harness. Existing credentials from a build that stored the EAP key in the default group need an approved recovery or re-enrollment flow.
 
 ## Build and inspect
 
@@ -14,7 +14,7 @@ Use a sandbox venue advertised by a qualified test AP, a synthetic tenant accoun
    ```
 
    Confirm the entitlement is true, the private app group comes first, and the configured Network Extension group matches the signed entitlements.
-4. Use a sandbox PasspointConfig.json with the tenant backend URLs. Set the opaque account scope and short-lived app session token in the local Run scheme as described in the [demo guide](README.md).
+4. Use a sandbox PasspointConfig.json with the registered App ID and configure the demo grant URL in the local Run scheme. Set the opaque account scope and short-lived app session token in the local Run scheme as described in the [demo guide](README.md).
 
 ## Record evidence separately
 

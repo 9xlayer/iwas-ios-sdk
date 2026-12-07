@@ -200,19 +200,16 @@ private func base64URL(_ text: String) throws -> Data {
     return try #require(Data(base64Encoded: base64 + String(repeating: "=", count: (4 - base64.count % 4) % 4)))
 }
 
-@Test(arguments: ["sandbox", "production"], [true, false])
-func configurationDecodesExport(environment: String, hasDefaultVenue: Bool) throws {
+@Test(arguments: ["sandbox", "production"])
+func configurationDecodesExport(environment: String) throws {
     var values = validConfigurationValues
     values["environment"] = environment
-    values["venueID"] = hasDefaultVenue ? "123" : nil
     let configuration = try PasspointConfiguration(data: JSONSerialization.data(withJSONObject: values))
     #expect(configuration.environment == (environment == "sandbox" ? .sandbox : .production))
-    #expect(configuration.grantEndpoint == values["grantEndpoint"])
-    #expect(configuration.venueAccessEndpoint == values["venueAccessEndpoint"])
-    #expect(configuration.venueID == values["venueID"])
+    #expect(configuration.appId == values["appId"])
 }
 
-@Test(arguments: ["environment", "grantEndpoint", "venueAccessEndpoint"])
+@Test(arguments: ["environment", "appId"])
 func configurationRejectsMissingFields(field: String) throws {
     var values = validConfigurationValues
     values.removeValue(forKey: field)
@@ -229,16 +226,8 @@ func configurationRejectsMalformedJSONWithoutLeakingValues(json: String) {
     }
 }
 
-@Test func configurationValidatesEndpointsEnvironmentAndVenue() throws {
-    for (field, value) in [
-        ("environment", "staging"),
-        ("grantEndpoint", "http://backend.example/grant"),
-        ("venueAccessEndpoint", "https://user:password@backend.example/access"),
-        ("venueAccessEndpoint", "https://backend.example/access#fragment"),
-        ("venueAccessEndpoint", "https://backend.example:65536/access"),
-        ("venueAccessEndpoint", "https://backend.example/with spaces"),
-        ("venueID", "  ")
-    ] {
+@Test func configurationValidatesEnvironmentAndAppID() throws {
+    for (field, value) in [("environment", "staging"), ("appId", "  ")] {
         var values = validConfigurationValues
         values[field] = value
         let data = try JSONSerialization.data(withJSONObject: values)
@@ -246,17 +235,7 @@ func configurationRejectsMalformedJSONWithoutLeakingValues(json: String) {
             try PasspointConfiguration(data: data)
         }
     }
-    for endpoint in ["https://other.example/access", "https://backend.example:444/access"] {
-        var values = validConfigurationValues
-        values["venueAccessEndpoint"] = endpoint
-        let data = try JSONSerialization.data(withJSONObject: values)
-        #expect(throws: PasspointConfiguration.Error.mismatchedBackendOrigin) {
-            try PasspointConfiguration(data: data)
-        }
-    }
-    var equivalentOrigin = validConfigurationValues
-    equivalentOrigin["venueAccessEndpoint"] = "https://BACKEND.example:443/access"
-    _ = try PasspointConfiguration(data: JSONSerialization.data(withJSONObject: equivalentOrigin))
+
 }
 
 @Test func configurationLoadsHostBundleAndConfiguresWithoutRequestingGrant() async throws {
@@ -264,7 +243,7 @@ func configurationRejectsMalformedJSONWithoutLeakingValues(json: String) {
     defer { try? FileManager.default.removeItem(at: fixture.directory) }
     let counter = ConfigurationGrantCounter()
     let loaded = try PasspointConfiguration.load(bundle: fixture.bundle)
-    #expect(loaded.venueID == "123")
+    #expect(loaded.appId == "test-app")
     _ = try PasspointProvisioner.configure(bundle: fixture.bundle, accountScope: "account-123") { _ in
         await counter.request()
     }
@@ -273,7 +252,7 @@ func configurationRejectsMalformedJSONWithoutLeakingValues(json: String) {
     }
     #expect(await counter.count == 0)
 
-    #expect(try PasspointConfiguration.load(bundle: fixture.bundle, resourceName: "Custom").venueID == "123")
+    #expect(try PasspointConfiguration.load(bundle: fixture.bundle, resourceName: "Custom").appId == "test-app")
 
     #expect(throws: PasspointConfiguration.Error.missingResource("Missing")) {
         try PasspointProvisioner.configure(bundle: fixture.bundle, resourceName: "Missing", accountScope: "account-123") { _ in "unused" }
@@ -282,9 +261,7 @@ func configurationRejectsMalformedJSONWithoutLeakingValues(json: String) {
 
 private let validConfigurationValues = [
     "environment": "sandbox",
-    "grantEndpoint": "https://backend.example/grant",
-    "venueAccessEndpoint": "https://backend.example/access",
-    "venueID": "123"
+    "appId": "test-app"
 ]
 
 private struct ConfigurationBundle {
@@ -315,14 +292,12 @@ private actor ConfigurationGrantCounter {
     }
 }
 
-@Test @MainActor func setupWiFiStopsAtAuthorizationAndRetriesWithSameIssuance() async throws {
+@Test @MainActor func setupWiFiRetriesInstallationWithSameIssuance() async throws {
     let backend = IssueBackend(loseFirstRequest: false, futureExpiry: true)
     let client = try provisioner(vault: PasspointVault(store: MemoryKeyStore()), backend: backend)
 
     do {
-        _ = try await client.setupWiFi(authorizeOrganizationAccess: { _ in
-            Issue.record("Authorization must follow preflight")
-        }, preflight: { throw PasspointSetupError.unsupportedPlatform }, install: { _ in
+        _ = try await client.setupWiFi(preflight: { throw PasspointSetupError.unsupportedPlatform }, install: { _ in
             Issue.record("Installation must follow preflight")
             return .applied
         })
@@ -334,92 +309,17 @@ private actor ConfigurationGrantCounter {
     #expect(await backend.requests.isEmpty)
 
     do {
-        _ = try await client.setupWiFi(authorizeOrganizationAccess: { _ in },
-                                  preflight: {}, install: { _ in throw PasspointSetupError.userDenied })
+        _ = try await client.setupWiFi(preflight: {}, install: { _ in throw PasspointSetupError.userDenied })
         Issue.record("Expected user denial")
     } catch let failure as PasspointSetupFailure {
         #expect(failure.stage == .installation)
         #expect(failure.underlyingError as? PasspointSetupError == .userDenied)
     }
 
-    var authorized = false
-    let result = try await client.setupWiFi(authorizeOrganizationAccess: { enrollment in
-        #expect(enrollment == "enrollment-A")
-        authorized = true
-    }, preflight: {}, install: { issued in
-        #expect(authorized)
+    let result = try await client.setupWiFi(preflight: {}, install: { issued in
         #expect(issued.enrollmentId == "enrollment-A")
         return .applied
     })
     #expect(result.configuration == .applied)
     #expect(await backend.requests.count == 1)
-}
-
-
-@Test @MainActor func setupWiFiDoesNotInstallWhenBackendReturnsHTTP200WithOrganizationAccessDenied() async throws {
-    struct MerchantVenueResponse: Decodable {
-        let allowed: Bool
-    }
-    enum MerchantError: Error, Equatable {
-        case invalidStatus
-        case organizationAccessDenied
-    }
-
-    let backend = IssueBackend(loseFirstRequest: false, futureExpiry: true)
-    let client = try provisioner(vault: PasspointVault(store: MemoryKeyStore()), backend: backend)
-    let url = try #require(URL(string: "https://merchant.example/wifi/organization-access"))
-    let response = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
-    var installationAttempted = false
-
-    do {
-        _ = try await client.setupWiFi(authorizeOrganizationAccess: { enrollment in
-            #expect(enrollment == "enrollment-A")
-            guard (200..<300).contains(response.statusCode) else { throw MerchantError.invalidStatus }
-            let body = Data(#"{"allowed":false}"#.utf8)
-            let decision = try JSONDecoder().decode(MerchantVenueResponse.self, from: body)
-            guard decision.allowed else { throw MerchantError.organizationAccessDenied }
-        }, preflight: {}, install: { _ in
-            installationAttempted = true
-            return .applied
-        })
-        Issue.record("Expected organization access denial")
-    } catch let failure as PasspointSetupFailure {
-        #expect(failure.stage == .organizationAccess)
-        #expect(failure.enrollmentID == "enrollment-A")
-        #expect(failure.underlyingError as? MerchantError == .organizationAccessDenied)
-    }
-
-    #expect(!installationAttempted)
-    let receipt = try await client.issue()
-    #expect(receipt.enrollmentId == "enrollment-A")
-    #expect(await backend.requests.count == 1)
-}
-
-
-@Test func configurationAcceptsOrganizationAccessEndpointWithoutVenue() throws {
-    let data = Data("""
-    {
-      "environment": "sandbox",
-      "grantEndpoint": "https://backend.example/grant",
-      "organizationAccessEndpoint": "https://backend.example/access"
-    }
-    """.utf8)
-    let config = try PasspointConfiguration(data: data)
-    #expect(config.organizationAccessEndpoint == "https://backend.example/access")
-    #expect(config.venueID == nil)
-}
-
-
-@Test @MainActor func setupWiFiWithoutConfiguredProviderFailsBeforeIssuance() async throws {
-    let backend = IssueBackend(loseFirstRequest: false)
-    let client = try provisioner(vault: PasspointVault(store: MemoryKeyStore()), backend: backend)
-    do {
-        _ = try await client.setupWiFi()
-        Issue.record("Expected the missing access provider error")
-    } catch let failure as PasspointSetupFailure {
-        #expect(failure.stage == .preflight)
-        #expect(failure.underlyingError as? PasspointSetupError == .missingOrganizationAccessProvider)
-        #expect(failure.enrollmentID == nil)
-    }
-    #expect(await backend.requests.isEmpty)
 }

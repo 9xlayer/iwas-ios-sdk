@@ -1,6 +1,6 @@
 # Passpoint sandbox demo
 
-This SwiftUI app shows how to reuse one `PasspointProvisioner` for credential issuance, organization access, native Passpoint setup, and enrollment reads. It links the local `IWAS` package from the repository root and always uses IWAS sandbox (staging).
+This SwiftUI app shows how to reuse one `PasspointProvisioner` for credential issuance, native Passpoint setup, and enrollment reads. It links the local `IWAS` package from the repository root and always uses IWAS sandbox (staging).
 
 ## Run in Xcode
 
@@ -16,15 +16,14 @@ This SwiftUI app shows how to reuse one `PasspointProvisioner` for credential is
 
 ```json
 {
-    "environment": "sandbox",
-    "grantEndpoint": "https://your-backend.example/passpoint/grant",
-    "organizationAccessEndpoint": "https://your-backend.example/passpoint/organization-access"
+    "appId": "your-registered-app-id",
+    "environment": "sandbox"
 }
 ```
 
-Both endpoints must use HTTPS and share the same host and port. The demo uses `sandbox`. The SDK accepts the older `venueAccessEndpoint` key when it points to an organization access handler. It loads the resource at launch and calls `PasspointProvisioner.configure(accountScope:grantProvider:)` when local session credentials are available. The demo reports a missing bundle resource immediately. Session credentials stay outside the bundle. The harness accepts an existing session token for provisioning tests. To test sign-in end to end, the host app must acquire that session from the partner backend and provide the authenticated account scope and access token to these callbacks. Setup starts when you select **Install Wi-Fi**.
+The demo obtains the tenant grant through its authenticated backend client. Configure IWAS_DEMO_GRANT_URL in the local Xcode Run scheme.
 
-The simulator can run the UI and reports that native installation requires a physical iPhone. The app displays the issuance, organization access, iOS installation and IWAS enrollment separately. Use the [signed iPhone runbook](HARDWARE-TEST.md) to capture EAP-TLS evidence.
+The simulator can run the UI and reports that native installation requires a physical iPhone. The app displays the issuance, iOS installation and IWAS enrollment separately. Use the [signed iPhone runbook](HARDWARE-TEST.md) to capture EAP-TLS evidence.
 
 ## Connect your backend
 
@@ -45,17 +44,3 @@ Implement an HTTPS endpoint that accepts an authenticated `POST` from the demo. 
 ```
 
 The SDK sends `issue`, `manage`, or `status` as the purpose. The demo omits `enrollmentId` for `issue`. Respond with HTTP 2xx and a JSON body shaped as `{"token":"<IWAS grant>"}`. Keep the tenant server credential on the backend. The demo holds the app bearer token in memory for the session and rejects endpoint redirects.
-
-## Organization access endpoint
-
-The app sends an authenticated POST with `{"enrollmentId":"example-enrollment"}` to the configured endpoint. Verify the enrollment and the signed-in customer's eligibility, then call IWAS `PUT /api/v1/passpoint/enrollments/{enrollmentId}/organization-access` from the tenant backend. After IWAS accepts the grant, return HTTP 200 and:
-
-```json
-{
-  "enrollmentId": "example-enrollment",
-  "scope": "ORGANIZATION",
-  "status": "GRANTED"
-}
-```
-
-The demo verifies the enrollment, scope, and status. Failed grants stop setup before native installation. Your app can map its own response structure with the callbacks described in the [SDK integration guide](../../README.md).

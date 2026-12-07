@@ -14,7 +14,6 @@ private struct DemoView: View {
     @State private var configurationError: String?
     @State private var session: PasspointProvisioner?
     @State private var issuedHomeSP: String?
-    @State private var organizationAccessStatus = "Not requested"
     @State private var enrollmentStatus = "Not checked"
     @State private var installationStatus = "Not started"
     @State private var enrollmentID: String?
@@ -66,7 +65,6 @@ private struct DemoView: View {
                     if busy { ProgressView() }
                     if !message.isEmpty { Text(message) }
                     Text(issuedHomeSP.map { "Issuance: issued for \($0)" } ?? (enrollmentID == nil ? "Issuance: not started" : "Issuance: issued"))
-                    Text("Organization access: \(organizationAccessStatus)")
                     Text("IWAS enrollment: \(enrollmentStatus)")
                     Text("Profile installation: \(installationStatus)")
                 }
@@ -94,7 +92,7 @@ private struct DemoView: View {
 
     private func startSession() {
         do {
-            guard let configuration else { return }
+            guard configuration != nil else { return }
             let environment = ProcessInfo.processInfo.environment
             guard let accountScope = environment["IWAS_DEMO_ACCOUNT_SCOPE"],
                   !accountScope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -102,22 +100,22 @@ private struct DemoView: View {
                 message = "Set IWAS_DEMO_ACCOUNT_SCOPE and IWAS_DEMO_SESSION_TOKEN in your local Xcode Run scheme."
                 return
             }
+            guard let grantEndpoint = environment["IWAS_DEMO_GRANT_URL"] else {
+                message = "Set IWAS_DEMO_GRANT_URL in your local Xcode Run scheme."
+                return
+            }
             let backend = try DemoBackend(
-                grantEndpoint: configuration.grantEndpoint,
-                organizationAccessEndpoint: configuration.organizationAccessEndpoint,
+                grantEndpoint: grantEndpoint,
                 token: loginToken
             )
             session = try PasspointProvisioner.configure(
-                accountScope: accountScope,
-                organizationAccessProvider: { enrollmentID in
-                    try await backend.authorizeOrganization(enrollmentID: enrollmentID)
-                }
+                accountScope: accountScope
             ) { request in
                 try await backend.grant(for: request)
             }
             message = "Sandbox session started."
         } catch {
-            message = "Enter a valid account scope and an app session token without whitespace."
+            message = "Check your demo backend URLs, account scope and session token."
         }
     }
 
@@ -126,7 +124,6 @@ private struct DemoView: View {
         do {
             let result = try await session.setupWiFi()
             enrollmentID = result.issuance.enrollmentId
-            organizationAccessStatus = "GRANTED"
             issuedHomeSP = result.issuance.profile.homeSp
             switch result.configuration {
             case .applied:
@@ -136,8 +133,6 @@ private struct DemoView: View {
             }
         } catch let failure as PasspointSetupFailure {
             if let id = failure.enrollmentID { enrollmentID = id }
-            if failure.stage == .installation { organizationAccessStatus = "GRANTED" }
-            if failure.stage == .organizationAccess { organizationAccessStatus = "Request failed" }
             installationStatus = failure.stage == .installation ? failure.localizedDescription : "Not applied"
             throw failure
         } catch {
@@ -200,20 +195,15 @@ private struct DemoBackend: Sendable {
     }
 
     private let grantEndpoint: URL
-    private let organizationAccessEndpoint: URL
     private let token: String
     private let session: URLSession
 
-    init(grantEndpoint: String, organizationAccessEndpoint: String, token: String) throws {
+    init(grantEndpoint: String, token: String) throws {
         let grant = try Self.httpsEndpoint(grantEndpoint)
-        let access = try Self.httpsEndpoint(organizationAccessEndpoint)
-        guard grant.host?.lowercased() == access.host?.lowercased(),
-              (grant.port ?? 443) == (access.port ?? 443),
-              !token.isEmpty, token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+        guard !token.isEmpty, token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
             throw Failure.invalidConfiguration
         }
         self.grantEndpoint = grant
-        self.organizationAccessEndpoint = access
         self.token = token
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
@@ -239,15 +229,6 @@ private struct DemoBackend: Sendable {
         return reply.token
     }
 
-    func authorizeOrganization(enrollmentID: String) async throws {
-        let reply: OrganizationAccessReply = try await post(to: organizationAccessEndpoint, body: OrganizationAccessBody(
-            enrollmentId: enrollmentID
-        ))
-        guard reply.enrollmentId == enrollmentID, reply.scope == "ORGANIZATION" else {
-            throw Failure.invalidResponse
-        }
-    }
-
     private func post<Body: Encodable, Reply: Decodable>(to endpoint: URL, body: Body) async throws -> Reply {
         var request = URLRequest(url: endpoint)
         request.httpMethod = "POST"
@@ -261,20 +242,6 @@ private struct DemoBackend: Sendable {
             throw Failure.invalidResponse
         }
         return reply
-    }
-
-    private struct OrganizationAccessBody: Encodable {
-        let enrollmentId: String
-    }
-
-    struct OrganizationAccessReply: Decodable {
-        enum Status: String, Decodable {
-            case granted = "GRANTED"
-        }
-
-        let enrollmentId: String
-        let scope: String
-        let status: Status
     }
 
     private struct GrantBody: Encodable {
