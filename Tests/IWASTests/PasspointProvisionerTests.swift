@@ -66,6 +66,7 @@ import Testing
     let before = PasspointVault(store: store, now: { start })
     let original = try await before.prepareIssue(scope: "sandbox.account-A")
     let other = try await before.prepareIssue(scope: "production.account-A")
+    try await before.markIssueSubmitted(scope: "sandbox.account-A", id: original.intent.idempotencyKey)
     #expect(original.identity.publicKey != other.identity.publicKey)
     #expect(original.intent.csrPEM != other.intent.csrPEM)
     let after = PasspointVault(store: store, now: { start.addingTimeInterval(86_400) })
@@ -74,46 +75,94 @@ import Testing
     }
 }
 
-@Test func changingAccountOrEnvironmentUsesTheNewSessionIdentityAndGrant() async throws {
+@Test func grantFailureBeforeSubmissionCanRetryAfterTheReceiptWindow() async throws {
+    let store = MemoryKeyStore()
+    let backend = IssueBackend(loseFirstRequest: false)
+    let start = Date(timeIntervalSince1970: 1_800_000_000)
+    let original = try PasspointProvisioner(
+        environment: .sandbox, appId: "app-A", accountScope: "tenant-A:account-A",
+        grantProvider: { _ in throw URLError(.notConnectedToInternet) },
+        vault: PasspointVault(store: store, now: { start })
+    ) { request in
+        try await backend.send(request)
+    }
+    await #expect(throws: URLError.self) { try await original.issue() }
+    #expect(await backend.requests.isEmpty)
+
+    let reopened = try provisioner(
+        vault: PasspointVault(store: store, now: { start.addingTimeInterval(86_401) }),
+        backend: backend
+    )
+    #expect(try await reopened.issue().enrollmentId == "enrollment-A")
+    #expect(await backend.requests.count == 1)
+    #expect(await backend.grants.count == 1)
+}
+
+@Test func legacyIssueWithoutAnAppIDRequiresReconciliation() async throws {
+    let store = MemoryKeyStore()
+    let vault = PasspointVault(store: store)
+    let backend = IssueBackend(loseFirstRequest: false)
+    let account = "tenant-A:account-A"
+    let digest = SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+    let legacyScope = "sandbox." + digest
+    let legacy = try await vault.prepareIssue(scope: legacyScope)
+    let client = try provisioner(vault: vault, backend: backend, scope: account)
+
+    await #expect(throws: PasspointProvisioner.Error.reconciliationRequired) { try await client.issue() }
+    #expect(await backend.grants.isEmpty)
+    #expect(await backend.requests.isEmpty)
+    #expect(try await vault.prepareIssue(scope: legacyScope).intent.idempotencyKey == legacy.intent.idempotencyKey)
+}
+
+@Test func changingAccountAppOrEnvironmentUsesTheNewSessionIdentityAndGrant() async throws {
     let vault = PasspointVault(store: MemoryKeyStore())
     let accountA = IssueBackend(loseFirstRequest: false, grantPrefix: "account-a")
     let accountB = IssueBackend(loseFirstRequest: false, grantPrefix: "account-b")
+    let differentApp = IssueBackend(loseFirstRequest: false, grantPrefix: "app-b")
     let production = IssueBackend(loseFirstRequest: false, grantPrefix: "production")
     let sandboxA = try provisioner(vault: vault, backend: accountA)
     let sandboxB = try provisioner(vault: vault, backend: accountB, scope: "tenant-A:account-B")
+    let sandboxAppB = try provisioner(vault: vault, backend: differentApp, appId: "app-B")
     let productionA = try provisioner(vault: vault, backend: production, environment: .production)
 
     let receipt = try await sandboxA.issue()
     _ = try await sandboxB.issue()
+    _ = try await sandboxAppB.issue()
     _ = try await productionA.issue()
     _ = try await sandboxA.enrollment(enrollmentID: receipt.enrollmentId)
 
     let a = await accountA.grants
     let b = try #require(await accountB.grants.first)
+    let appB = try #require(await differentApp.grants.first)
     let live = try #require(await production.grants.first)
     try #require(a.count == 2)
     #expect(a.map(\.purpose) == [.issue, .manage])
     #expect(a[1].enrollmentID == receipt.enrollmentId)
     #expect(a[0].installationPublicKey == a[1].installationPublicKey)
     #expect(a[0].installationPublicKey != b.installationPublicKey)
+    #expect(a[0].installationPublicKey != appB.installationPublicKey)
     #expect(a[0].installationPublicKey != live.installationPublicKey)
+    #expect(a.map(\.appId) == ["app-A", "app-A"])
+    #expect(appB.appId == "app-B")
     #expect(b.environment == .sandbox)
     #expect(live.environment == .production)
 
     let requests = await accountA.requests
     #expect(requests.map { $0.url?.host } == ["staging.getiwas.com", "staging.getiwas.com"])
+    #expect(requests.map { $0.value(forHTTPHeaderField: "X-IWAS-Passpoint-App-Id") } == ["app-A", "app-A"])
     #expect(requests.map { $0.value(forHTTPHeaderField: "Authorization") } ==
         ["DPoP account-a-1", "DPoP account-a-2"])
     #expect(await accountB.requests.first?.value(forHTTPHeaderField: "Authorization") == "DPoP account-b-1")
+    #expect(await differentApp.requests.first?.value(forHTTPHeaderField: "X-IWAS-Passpoint-App-Id") == "app-B")
     #expect(await production.requests.first?.value(forHTTPHeaderField: "Authorization") == "DPoP production-1")
     #expect(await production.requests.first?.url?.host == "getiwas.com")
 }
 
 private func provisioner(
     vault: PasspointVault, backend: IssueBackend, scope: String = "tenant-A:account-A",
-    environment: PasspointClient.Environment = .sandbox
+    environment: PasspointClient.Environment = .sandbox, appId: String = "app-A"
 ) throws -> PasspointProvisioner {
-    try PasspointProvisioner(environment: environment, accountScope: scope,
+    try PasspointProvisioner(environment: environment, appId: appId, accountScope: scope,
                             grantProvider: { await backend.grant(for: $0) }, vault: vault) {
         try await backend.send($0)
     }

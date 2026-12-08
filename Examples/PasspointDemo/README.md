@@ -6,9 +6,9 @@ This SwiftUI app shows how to reuse one `PasspointProvisioner` for credential is
 
 1. Open `PasspointDemo.xcodeproj` and select the `PasspointDemo` scheme.
 2. Choose an iOS 16 or later simulator to build and launch the UI. For a signed iPhone, assign your development team under **Signing & Capabilities** and use a bundle identifier available to your team.
-3. Replace `Resources/PasspointConfig.json` with a sandbox export. Provide `IWAS_DEMO_ACCOUNT_SCOPE` and `IWAS_DEMO_SESSION_TOKEN` in your local Xcode Run scheme environment, then build and run. The harness starts the session automatically when both values are present. Keep the token out of shared schemes and version control.
-4. On a signed iPhone, select **Install Wi-Fi** and respond to the iOS prompt. If a step fails or you decline the prompt, select **Install Wi-Fi** again. The SDK reuses the issued credential. Use **Refresh status** to read the enrollment from IWAS.
-5. Stop the app before changing the account in the local Run scheme. To change configuration, edit the JSON file and rebuild the app. The SDK retains its scoped keys and issuance receipt in the Keychain.
+3. Replace `Resources/PasspointConfig.json` with a sandbox export. Provide `IWAS_DEMO_ACCOUNT_SCOPE` and `IWAS_DEMO_SESSION_TOKEN` in your local Xcode Run scheme environment, then build and run to initialize the session automatically. Keep the token out of shared schemes and version control.
+4. On a signed iPhone, select **Install Wi-Fi**, review and confirm setup, then respond to the iOS prompt. If a step fails or you decline the prompt, select **Install Wi-Fi** again. The SDK reuses the issued credential. Use **Refresh status** to read the enrollment from IWAS.
+5. Relaunch with the new session values when changing accounts. To change configuration, edit the JSON file and rebuild the app. The SDK retains its scoped keys and issuance receipt in the Keychain.
 
 ## JSON configuration
 
@@ -27,10 +27,11 @@ The simulator can run the UI and reports that native installation requires a phy
 
 ## Connect your backend
 
-Implement an HTTPS endpoint that accepts an authenticated `POST` from the demo. It receives a bearer token issued by your own authentication system. Authenticate the caller, derive the tenant and customer from the session, check authorization, and mint the matching short-lived IWAS sandbox grant on the server. The demo's request format is an example app-to-backend interface.
+Implement an HTTPS endpoint that accepts an authenticated `POST` from the demo. It receives a bearer token issued by your own authentication system. Authenticate the caller, derive the tenant and customer from the session, check that the session can use the requested App ID, and mint the matching short-lived IWAS sandbox grant using the server credential for that App ID. The demo's request format is an example app-to-backend interface.
 
 ```json
 {
+  "appId": "your-registered-app-id",
   "environment": "sandbox",
   "purpose": "manage",
   "enrollmentId": "example-enrollment",

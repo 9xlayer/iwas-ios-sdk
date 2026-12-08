@@ -20,7 +20,7 @@ Use a sandbox venue advertised by a qualified test AP, a synthetic tenant accoun
 
 | Check | Action | Passing evidence |
 | --- | --- | --- |
-| Consent | On a fresh install, tap Install Wi-Fi, decline the first iOS prompt, then retry and accept | The demo reports User declined, retains the enrollment ID, and retries against the same issued credential. |
+| Consent | On a fresh install, tap Install Wi-Fi, confirm setup, decline the first iOS prompt, then retry and accept | The demo reports User declined, retains the enrollment ID, and retries against the same issued credential. |
 | Apply | Accept the system prompt | The demo reports Applied. For an existing association, record the separate Already associated outcome. |
 | EAP-TLS | Enter coverage of the matching sandbox AP with Wi-Fi enabled and allow Passpoint discovery | Correlate successful EAP-TLS and an Access-Accept from the test AP with the issued credential. Verify IP connectivity through that AP. Enrollment ACTIVE and the iOS apply result alone do not establish a Wi-Fi connection. |
 | Across venues | Visit a second Passpoint-enabled venue of the same tenant, then test an active DENY at that venue on a fresh connection | The same credential works at both venues before the DENY. The second venue rejects after DENY and the first venue still accepts. |

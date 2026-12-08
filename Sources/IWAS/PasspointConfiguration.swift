@@ -52,10 +52,20 @@ public struct PasspointConfiguration: Sendable {
         case "production": environment = .production
         default: throw Error.invalidField("environment")
         }
-        guard !payload.appId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard Self.isValidAppID(payload.appId) else {
             throw Error.invalidField("appId")
         }
         appId = payload.appId
+    }
+
+    static func isValidAppID(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 128 &&
+            value.utf8.allSatisfy { byte in
+                switch byte {
+                case 45, 46, 48...57, 65...90, 95, 97...122: true
+                default: false
+                }
+            }
     }
 
     private struct Payload: Decodable {

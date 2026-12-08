@@ -19,7 +19,7 @@ The host app supplies its authenticated backend client through the grant callbac
 
 ## Configure after sign-in
 
-Create one provisioner for the signed-in session. Supply a grant callback backed by your app's authenticated backend client. Recreate the provisioner when the account or environment changes.
+Create one provisioner for the signed-in session. Supply a grant callback backed by your app's authenticated backend client. Recreate the provisioner when the account, App ID, or environment changes.
 
 ```swift
 import IWAS
@@ -35,7 +35,7 @@ func makeWiFiClient(
 }
 ```
 
-- **Grant provider:** Forward the purpose, environment, installation public JWK, and enrollment ID when present. Your tenant backend verifies the current customer, mints an IWAS grant and returns the token. Decode your backend's response and return the token string to the SDK.
+- **Grant provider:** Pass the SDK's App ID, environment, purpose, installation public JWK, and enrollment ID when present through your own backend client. Your backend verifies the signed-in customer and selects the IWAS server credential authorized for that App ID and environment. Decode your backend's response and return the IWAS token string.
 IWAS applies the tenant access policy during enrollment creation. A venue DENY overrides organization access.
 
 ## Install from a button in the foreground
@@ -50,6 +50,10 @@ func installWiFi(using client: PasspointProvisioner) async throws -> PasspointSe
 ```
 
 The SDK issues or reuses the credential, and asks iOS to apply the profile. iOS presents its consent prompt as needed. Handle `PasspointSetupFailure` by stage and inspect its underlying error. When available, the failure's `enrollmentID` identifies the issued credential for troubleshooting. An applied configuration confirms iOS installation. EAP-TLS authentication requires separate verification on the network.
+
+Retry with the same provisioner configuration after a temporary grant callback or network failure. An issue request with an uncertain outcome can be retried for 24 hours after its first submission. If the SDK reports `reconciliationRequired`, reconcile the enrollment with your backend and use the approved recovery flow.
+
+An existing Keychain issue record from an SDK version that used an account and environment without an App ID needs reconciliation. The SDK preserves that record and asks for backend recovery before setup can proceed.
 
 The same profile works at Passpoint-enabled venues in the organization. An active venue `DENY` overrides organization access at that venue. The backend manages exceptions, and the app does not install a second profile when a customer moves to another venue.
 
