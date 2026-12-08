@@ -14,66 +14,130 @@ private struct DemoView: View {
     @State private var configurationError: String?
     @State private var session: PasspointProvisioner?
     @State private var issuedHomeSP: String?
-    @State private var organizationAccessStatus = "Not requested"
     @State private var enrollmentStatus = "Not checked"
     @State private var installationStatus = "Not started"
     @State private var enrollmentID: String?
     @State private var message = ""
     @State private var busy = false
+    @State private var showsInstallReview = false
+    @State private var acceptedInstall = false
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section("Sandbox session") {
-                    if configuration != nil {
-                        Text("Configuration loaded")
-                    } else {
-                        Text(configurationError ?? "Loading PasspointConfig.json…")
-                    }
-                }
-                .disabled(session != nil)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    Label("IWAS", systemImage: "wifi")
+                        .font(.headline.monospaced())
+                        .foregroundStyle(Color.accentColor)
 
-                if let session {
-                    Section("Enrollment") {
-                        Button("Install Wi-Fi") {
-                            run { try await installWiFi(using: session) }
-                        }
-                        Button("Refresh status") {
-                            guard let enrollmentID else { return }
-                            run {
-                                enrollmentStatus = "Checking…"
-                                do {
-                                    let enrollment = try await session.enrollment(
-                                        enrollmentID: enrollmentID
-                                    )
-                                    enrollmentStatus = enrollment.state.rawValue
-                                } catch {
-                                    enrollmentStatus = "Check failed"
-                                    throw error
-                                }
+                    Text(session == nil ? "Set up Wi-Fi" : "Your Wi-Fi profile")
+                        .font(.largeTitle.bold())
+                    if let warning = configurationError {
+                        Label(warning, systemImage: "exclamationmark.circle")
+                    } else if configuration == nil {
+                        ProgressView("Loading PasspointConfig.json")
+                    }
+
+                    if session != nil {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Label(installationStatus, systemImage: "wifi")
+                                .font(.headline)
+                            if let issuedHomeSP { Text(issuedHomeSP).font(.subheadline) }
+                            Text("IWAS enrollment: \(enrollmentStatus)")
+                            if let enrollmentID {
+                                Text("Enrollment ID: \(enrollmentID)")
+                                    .font(.footnote.monospaced())
+                                    .textSelection(.enabled)
                             }
                         }
-                        .disabled(enrollmentID == nil)
-                        if let enrollmentID {
-                            Text("Enrollment ID: \(enrollmentID)")
-                                .textSelection(.enabled)
-                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                        .background(.thinMaterial)
                     }
-                    .disabled(busy)
+                    if !message.isEmpty {
+                        Label(message, systemImage: "info.circle")
+                            .accessibilityIdentifier("setup-message")
+                    }
                 }
-
-                Section("Result") {
-                    if busy { ProgressView() }
-                    if !message.isEmpty { Text(message) }
-                    Text(issuedHomeSP.map { "Issuance: issued for \($0)" } ?? (enrollmentID == nil ? "Issuance: not started" : "Issuance: issued"))
-                    Text("Organization access: \(organizationAccessStatus)")
-                    Text("IWAS enrollment: \(enrollmentStatus)")
-                    Text("Profile installation: \(installationStatus)")
+                .frame(maxWidth: 520)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(24)
+            }
+            .safeAreaInset(edge: .bottom) {
+                if let session {
+                    VStack(spacing: 12) {
+                        Button {
+                            acceptedInstall = false
+                            showsInstallReview = true
+                        } label: {
+                            Text("Install Wi-Fi").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        Button("Refresh status") { refreshStatus(using: session) }
+                            .disabled(enrollmentID == nil)
+                    }
+                    .controlSize(.large)
+                    .disabled(busy)
+                    .padding(24)
+                    .background(.regularMaterial)
                 }
             }
-            .navigationTitle("IWAS Passpoint")
         }
         .task { loadConfiguration() }
+        .sheet(isPresented: $showsInstallReview) {
+            if let session {
+                installReview(using: session)
+                    .interactiveDismissDisabled(busy)
+            }
+        }
+    }
+
+    private func installReview(using session: PasspointProvisioner) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    Text("Review Wi-Fi setup").font(.title.bold())
+                    Text("Install a Passpoint profile for your organization's eligible locations. iOS may ask you to approve adding the Wi-Fi configuration.")
+                    Toggle("I agree to install the Wi-Fi profile on this device", isOn: $acceptedInstall)
+                    if busy { ProgressView("Installing Wi-Fi…") }
+                    if !message.isEmpty { Text(message) }
+                    Button("Confirm and install") {
+                        run {
+                            do {
+                                try await installWiFi(using: session)
+                                showsInstallReview = false
+                            } catch {
+                                acceptedInstall = false
+                                throw error
+                            }
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!acceptedInstall || busy)
+                }
+                .padding(24)
+            }
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { showsInstallReview = false }
+                        .disabled(busy)
+                }
+            }
+        }
+    }
+
+    private func refreshStatus(using session: PasspointProvisioner) {
+        guard let enrollmentID else { return }
+        run {
+            enrollmentStatus = "Checking…"
+            do {
+                let enrollment = try await session.enrollment(enrollmentID: enrollmentID)
+                enrollmentStatus = enrollment.state.rawValue
+            } catch {
+                enrollmentStatus = "Check failed"
+                throw error
+            }
+        }
     }
 
     private func loadConfiguration() {
@@ -94,7 +158,7 @@ private struct DemoView: View {
 
     private func startSession() {
         do {
-            guard let configuration else { return }
+            guard configuration != nil else { return }
             let environment = ProcessInfo.processInfo.environment
             guard let accountScope = environment["IWAS_DEMO_ACCOUNT_SCOPE"],
                   !accountScope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -102,22 +166,22 @@ private struct DemoView: View {
                 message = "Set IWAS_DEMO_ACCOUNT_SCOPE and IWAS_DEMO_SESSION_TOKEN in your local Xcode Run scheme."
                 return
             }
+            guard let grantEndpoint = environment["IWAS_DEMO_GRANT_URL"] else {
+                message = "Set IWAS_DEMO_GRANT_URL in your local Xcode Run scheme."
+                return
+            }
             let backend = try DemoBackend(
-                grantEndpoint: configuration.grantEndpoint,
-                organizationAccessEndpoint: configuration.organizationAccessEndpoint,
+                grantEndpoint: grantEndpoint,
                 token: loginToken
             )
             session = try PasspointProvisioner.configure(
-                accountScope: accountScope,
-                organizationAccessProvider: { enrollmentID in
-                    try await backend.authorizeOrganization(enrollmentID: enrollmentID)
-                }
+                accountScope: accountScope
             ) { request in
                 try await backend.grant(for: request)
             }
-            message = "Sandbox session started."
+            message = ""
         } catch {
-            message = "Enter a valid account scope and an app session token without whitespace."
+            message = "Check your demo backend URLs, account scope and session token."
         }
     }
 
@@ -126,7 +190,6 @@ private struct DemoView: View {
         do {
             let result = try await session.setupWiFi()
             enrollmentID = result.issuance.enrollmentId
-            organizationAccessStatus = "GRANTED"
             issuedHomeSP = result.issuance.profile.homeSp
             switch result.configuration {
             case .applied:
@@ -136,8 +199,6 @@ private struct DemoView: View {
             }
         } catch let failure as PasspointSetupFailure {
             if let id = failure.enrollmentID { enrollmentID = id }
-            if failure.stage == .installation { organizationAccessStatus = "GRANTED" }
-            if failure.stage == .organizationAccess { organizationAccessStatus = "Request failed" }
             installationStatus = failure.stage == .installation ? failure.localizedDescription : "Not applied"
             throw failure
         } catch {
@@ -154,6 +215,8 @@ private struct DemoView: View {
             return "\(prefix): IWAS returned HTTP \(response.status).\(trace)"
         case let backend as DemoBackend.Failure:
             return "\(prefix): \(backend.userMessage)"
+        case PasspointProvisioner.Error.reconciliationRequired:
+            return "\(prefix): Ask your backend to reconcile the previous enrollment."
         default:
             return "\(prefix): \(failure.localizedDescription)"
         }
@@ -200,20 +263,15 @@ private struct DemoBackend: Sendable {
     }
 
     private let grantEndpoint: URL
-    private let organizationAccessEndpoint: URL
     private let token: String
     private let session: URLSession
 
-    init(grantEndpoint: String, organizationAccessEndpoint: String, token: String) throws {
+    init(grantEndpoint: String, token: String) throws {
         let grant = try Self.httpsEndpoint(grantEndpoint)
-        let access = try Self.httpsEndpoint(organizationAccessEndpoint)
-        guard grant.host?.lowercased() == access.host?.lowercased(),
-              (grant.port ?? 443) == (access.port ?? 443),
-              !token.isEmpty, token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
+        guard !token.isEmpty, token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
             throw Failure.invalidConfiguration
         }
         self.grantEndpoint = grant
-        self.organizationAccessEndpoint = access
         self.token = token
         let configuration = URLSessionConfiguration.ephemeral
         configuration.httpShouldSetCookies = false
@@ -232,20 +290,11 @@ private struct DemoBackend: Sendable {
     func grant(for input: PasspointProvisioner.GrantRequest) async throws -> String {
         guard input.environment == .sandbox else { throw Failure.invalidConfiguration }
         let reply: GrantReply = try await post(to: grantEndpoint, body: GrantBody(
-            environment: "sandbox", purpose: input.purpose, enrollmentId: input.enrollmentID,
+            appId: input.appId, environment: "sandbox", purpose: input.purpose, enrollmentId: input.enrollmentID,
             installationPublicKey: input.installationPublicKey
         ))
         guard !reply.token.isEmpty else { throw Failure.invalidResponse }
         return reply.token
-    }
-
-    func authorizeOrganization(enrollmentID: String) async throws {
-        let reply: OrganizationAccessReply = try await post(to: organizationAccessEndpoint, body: OrganizationAccessBody(
-            enrollmentId: enrollmentID
-        ))
-        guard reply.enrollmentId == enrollmentID, reply.scope == "ORGANIZATION" else {
-            throw Failure.invalidResponse
-        }
     }
 
     private func post<Body: Encodable, Reply: Decodable>(to endpoint: URL, body: Body) async throws -> Reply {
@@ -263,21 +312,8 @@ private struct DemoBackend: Sendable {
         return reply
     }
 
-    private struct OrganizationAccessBody: Encodable {
-        let enrollmentId: String
-    }
-
-    struct OrganizationAccessReply: Decodable {
-        enum Status: String, Decodable {
-            case granted = "GRANTED"
-        }
-
-        let enrollmentId: String
-        let scope: String
-        let status: Status
-    }
-
     private struct GrantBody: Encodable {
+        let appId: String
         let environment: String
         let purpose: PasspointProvisioner.GrantRequest.Purpose
         let enrollmentId: String?

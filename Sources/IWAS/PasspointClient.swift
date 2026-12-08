@@ -17,11 +17,12 @@ public struct PasspointClient: Sendable {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
     private let origin: URLComponents
+    private let appId: String?
     private let signer: PasspointProofSigner
     private let transport: Transport
 
-    public init(environment: Environment, signer: PasspointProofSigner) {
-        self.init(environment: environment, signer: signer, transport: Self.makeHTTPTransport())
+    public init(environment: Environment, appId: String? = nil, signer: PasspointProofSigner) {
+        self.init(environment: environment, appId: appId, signer: signer, transport: Self.makeHTTPTransport())
     }
 
     static func makeHTTPTransport() -> Transport {
@@ -43,11 +44,12 @@ public struct PasspointClient: Sendable {
         }
     }
 
-    init(environment: Environment, signer: PasspointProofSigner, transport: @escaping Transport) {
+    init(environment: Environment, appId: String? = nil, signer: PasspointProofSigner, transport: @escaping Transport) {
         var origin = URLComponents()
         origin.scheme = "https"
         origin.host = environment.host
         self.origin = origin
+        self.appId = appId
         self.signer = signer
         self.transport = transport
     }
@@ -140,6 +142,12 @@ public struct PasspointClient: Sendable {
         request.httpMethod = method
         request.httpBody = body
         request.setValue("DPoP \(grant)", forHTTPHeaderField: "Authorization")
+        if let appId {
+            guard PasspointConfiguration.isValidAppID(appId) else {
+                throw PasspointConfiguration.Error.invalidField("appId")
+            }
+            request.setValue(appId, forHTTPHeaderField: "X-IWAS-Passpoint-App-Id")
+        }
         request.setValue("application/json, application/problem+json", forHTTPHeaderField: "Accept")
         if body != nil {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

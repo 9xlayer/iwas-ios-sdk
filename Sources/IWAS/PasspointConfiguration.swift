@@ -3,19 +3,13 @@ import Foundation
 /// Reads and validates IWAS configuration from the host application's JSON resource.
 public struct PasspointConfiguration: Sendable {
     public let environment: PasspointClient.Environment
-    public let grantEndpoint: String
-    public let venueAccessEndpoint: String
-    public let venueID: String?
-
-    /// App backend URL for organization Wi-Fi access. Accepts the legacy JSON key too.
-    public var organizationAccessEndpoint: String { venueAccessEndpoint }
+    public let appId: String
 
     public enum Error: Swift.Error, Equatable, Sendable, LocalizedError {
         case missingResource(String)
         case unreadableResource(String)
         case invalidJSON
         case invalidField(String)
-        case mismatchedBackendOrigin
 
         public var errorDescription: String? {
             switch self {
@@ -27,8 +21,6 @@ public struct PasspointConfiguration: Sendable {
                 return "IWAS configuration must be a JSON object containing the required string fields."
             case let .invalidField(field):
                 return "Invalid IWAS configuration field: \(field)."
-            case .mismatchedBackendOrigin:
-                return "IWAS backend endpoints must use the same HTTPS host and port."
             }
         }
     }
@@ -60,45 +52,24 @@ public struct PasspointConfiguration: Sendable {
         case "production": environment = .production
         default: throw Error.invalidField("environment")
         }
-        if let venueID = payload.venueID,
-           venueID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw Error.invalidField("venueID")
+        guard Self.isValidAppID(payload.appId) else {
+            throw Error.invalidField("appId")
         }
-        guard let accessEndpoint = payload.organizationAccessEndpoint ?? payload.venueAccessEndpoint else {
-            throw Error.invalidJSON
-        }
-        let accessField = payload.organizationAccessEndpoint == nil ? "venueAccessEndpoint" : "organizationAccessEndpoint"
-        let grant = try Self.httpsEndpoint(payload.grantEndpoint, field: "grantEndpoint")
-        let access = try Self.httpsEndpoint(accessEndpoint, field: accessField)
-        guard grant.host?.lowercased() == access.host?.lowercased(),
-              (grant.port ?? 443) == (access.port ?? 443) else {
-            throw Error.mismatchedBackendOrigin
-        }
-        grantEndpoint = payload.grantEndpoint
-        venueAccessEndpoint = accessEndpoint
-        venueID = payload.venueID
+        appId = payload.appId
     }
 
-    private static func httpsEndpoint(_ value: String, field: String) throws -> URL {
-        guard value.lowercased().hasPrefix("https://"),
-              value.rangeOfCharacter(from: .whitespacesAndNewlines.union(.controlCharacters)) == nil,
-              !value.contains("\\"),
-              let parts = URLComponents(string: value),
-              parts.scheme?.lowercased() == "https",
-              let host = parts.host, !host.isEmpty,
-              parts.user == nil, parts.password == nil, parts.fragment == nil,
-              (0...65_535).contains(parts.port ?? 443),
-              let url = parts.url else {
-            throw Error.invalidField(field)
-        }
-        return url
+    static func isValidAppID(_ value: String) -> Bool {
+        !value.isEmpty && value.utf8.count <= 128 &&
+            value.utf8.allSatisfy { byte in
+                switch byte {
+                case 45, 46, 48...57, 65...90, 95, 97...122: true
+                default: false
+                }
+            }
     }
 
     private struct Payload: Decodable {
+        let appId: String
         let environment: String
-        let grantEndpoint: String
-        let organizationAccessEndpoint: String?
-        let venueAccessEndpoint: String?
-        let venueID: String?
     }
 }

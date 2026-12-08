@@ -15,7 +15,6 @@ public struct PasspointSetupFailure: LocalizedError, Sendable {
     public enum Stage: String, Sendable {
         case preflight
         case issuance
-        case organizationAccess
         case installation
     }
 
@@ -34,7 +33,6 @@ public struct PasspointSetupFailure: LocalizedError, Sendable {
         switch stage {
         case .preflight: return "Wi-Fi setup could not start."
         case .issuance: return "The Passpoint credential could not be issued."
-        case .organizationAccess: return "The backend could not grant organization Wi-Fi access."
         case .installation: return "iOS could not apply the Wi-Fi configuration."
         }
     }
@@ -43,7 +41,6 @@ public struct PasspointSetupFailure: LocalizedError, Sendable {
 public enum PasspointSetupError: LocalizedError, Equatable, Sendable {
     case unsupportedPlatform
     case setupInProgress
-    case missingOrganizationAccessProvider
     case appNotInForeground
     case missingKeychainConfiguration
     case keychainFailure(Int)
@@ -56,7 +53,6 @@ public enum PasspointSetupError: LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .unsupportedPlatform: "Wi-Fi installation requires a signed app on a physical iPhone."
-        case .missingOrganizationAccessProvider: "Configure an organization Wi-Fi access provider."
         case .setupInProgress: "Wi-Fi setup is already in progress."
         case .appNotInForeground: "Open the app and try installing Wi-Fi again."
         case .missingKeychainConfiguration: "The app is missing its Network Extension Keychain group."
