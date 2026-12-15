@@ -12,6 +12,7 @@ public struct PasspointProvisioner: Sendable {
         }
 
         public let environment: PasspointClient.Environment
+        public let appId: String
         public let purpose: Purpose
         public let enrollmentID: String?
         public let installationPublicKey: PasspointInstallationPublicKey
@@ -27,14 +28,14 @@ public struct PasspointProvisioner: Sendable {
     }
 
     public typealias GrantProvider = @Sendable (GrantRequest) async throws -> String
-    public typealias OrganizationAccessProvider = @Sendable (String) async throws -> Void
 
     private let environment: PasspointClient.Environment
+    private let appId: String
     private let scope: String
+    private let legacyScope: String
     private let grantProvider: GrantProvider
     private let vault: PasspointVault
     private let transport: PasspointClient.Transport
-    private let organizationAccessProvider: OrganizationAccessProvider?
     @MainActor private static var setupInProgress = false
 
     /// Loads PasspointConfig.json from the host app bundle and creates an account-scoped client.
@@ -42,42 +43,42 @@ public struct PasspointProvisioner: Sendable {
     /// The grant provider is called only by an operation such as issue() or enrollment().
     public static func configure(
         bundle: Bundle = .main, resourceName: String = "PasspointConfig",
-        accountScope: String, organizationAccessProvider: OrganizationAccessProvider? = nil,
+        accountScope: String,
         grantProvider: @escaping GrantProvider
     ) throws -> Self {
         let configuration = try PasspointConfiguration.load(bundle: bundle, resourceName: resourceName)
         return try Self(
             environment: configuration.environment,
+            appId: configuration.appId,
             accountScope: accountScope,
-            organizationAccessProvider: organizationAccessProvider,
             grantProvider: grantProvider
         )
     }
 
     /// Use a stable opaque account scope, unique to the signed-in tenant and customer.
     public init(
-        environment: PasspointClient.Environment, accountScope: String,
-        organizationAccessProvider: OrganizationAccessProvider? = nil,
+        environment: PasspointClient.Environment, appId: String, accountScope: String,
         grantProvider: @escaping GrantProvider
     ) throws {
-        try self.init(environment: environment, accountScope: accountScope,
-                      organizationAccessProvider: organizationAccessProvider,
+        try self.init(environment: environment, appId: appId, accountScope: accountScope,
                       grantProvider: grantProvider, vault: .shared,
                       transport: PasspointClient.makeHTTPTransport())
     }
 
     init(
-        environment: PasspointClient.Environment, accountScope: String,
-        organizationAccessProvider: OrganizationAccessProvider? = nil,
+        environment: PasspointClient.Environment, appId: String, accountScope: String,
         grantProvider: @escaping GrantProvider, vault: PasspointVault,
         transport: @escaping PasspointClient.Transport
     ) throws {
         guard !accountScope.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Error.invalidAccountScope }
+        guard PasspointConfiguration.isValidAppID(appId) else { throw PasspointConfiguration.Error.invalidField("appId") }
         self.environment = environment
-        self.scope = environment.storageNamespace + "." + SHA256.hash(data: Data(accountScope.utf8))
+        self.appId = appId
+        let accountDigest = SHA256.hash(data: Data(accountScope.utf8))
             .map { String(format: "%02x", $0) }.joined()
+        self.scope = "\(environment.storageNamespace).\(appId).\(accountDigest)"
+        self.legacyScope = "\(environment.storageNamespace).\(accountDigest)"
         self.grantProvider = grantProvider
-        self.organizationAccessProvider = organizationAccessProvider
         self.vault = vault
         self.transport = transport
     }
@@ -85,40 +86,29 @@ public struct PasspointProvisioner: Sendable {
     /// Issues the initial credential, or returns the saved issuance receipt for this account.
     /// After an uncertain outcome, call again with the same account scope.
     public func issue() async throws -> Passpoint.Issuance {
-        let pending = try await vault.prepareIssue(scope: scope)
+        let pending = try await vault.prepareIssue(scope: scope, legacyScope: legacyScope)
         if let receipt = pending.receipt { return receipt }
-        let (client, grant) = try await authorized(pending.identity, purpose: .issue, enrollmentID: nil)
+        let (client, grant) = try await authorized(
+            pending.identity, purpose: .issue, enrollmentID: nil
+        ) { request in
+            try Task.checkCancellation()
+            try await vault.markIssueSubmitted(scope: scope, id: pending.intent.idempotencyKey)
+            return try await transport(request)
+        }
         let receipt = try await client.issue(grant: grant, intent: pending.intent)
         try await vault.completeIssue(scope: scope, id: pending.intent.idempotencyKey, receipt: receipt)
         return receipt
     }
 
-    /// Uses the organization access provider set when the signed-in session was configured.
+    /// Call from a foreground user action.
     @MainActor
     public func setupWiFi() async throws -> PasspointSetupResult {
-        guard let organizationAccessProvider else {
-            throw PasspointSetupFailure(
-                stage: .preflight, underlyingError: PasspointSetupError.missingOrganizationAccessProvider
-            )
-        }
-        return try await setupWiFi { enrollmentID in
-            try await organizationAccessProvider(enrollmentID)
-        }
-    }
-
-    /// Call from a user action while the app is in the foreground.
-    /// The authorization closure receives the issued enrollment ID and confirms organization-wide access.
-    @MainActor
-    public func setupWiFi(
-        authorizeOrganizationAccess: (String) async throws -> Void
-    ) async throws -> PasspointSetupResult {
         guard !Self.setupInProgress else {
             throw PasspointSetupFailure(stage: .preflight, underlyingError: PasspointSetupError.setupInProgress)
         }
         Self.setupInProgress = true
         defer { Self.setupInProgress = false }
         return try await setupWiFi(
-            authorizeOrganizationAccess: authorizeOrganizationAccess,
             preflight: PasspointNativeInstaller.preflight
         ) { issued in
             let publicKey = try await vault.eapPublicKey(scope: scope, issuance: issued)
@@ -128,7 +118,6 @@ public struct PasspointProvisioner: Sendable {
 
     @MainActor
     func setupWiFi(
-        authorizeOrganizationAccess: (String) async throws -> Void,
         preflight: () throws -> Void,
         install: (Passpoint.Issuance) async throws -> PasspointSetupResult.Configuration
     ) async throws -> PasspointSetupResult {
@@ -141,9 +130,6 @@ public struct PasspointProvisioner: Sendable {
             let issued = try await issue()
             enrollmentID = issued.enrollmentId
             guard issued.credential.notAfter > Date() else { throw PasspointSetupError.credentialExpired }
-            try Task.checkCancellation()
-            stage = .organizationAccess
-            try await authorizeOrganizationAccess(issued.enrollmentId)
             try Task.checkCancellation()
             stage = .installation
             let configuration = try await install(issued)
@@ -164,13 +150,16 @@ public struct PasspointProvisioner: Sendable {
     }
 
     private func authorized(
-        _ identity: PasspointVault.Identity, purpose: GrantRequest.Purpose, enrollmentID: String?
+        _ identity: PasspointVault.Identity, purpose: GrantRequest.Purpose, enrollmentID: String?,
+        transport operationTransport: PasspointClient.Transport? = nil
     ) async throws -> (PasspointClient, String) {
         let grant = try await grantProvider(GrantRequest(
-            environment: environment, purpose: purpose, enrollmentID: enrollmentID,
+            environment: environment, appId: appId, purpose: purpose, enrollmentID: enrollmentID,
             installationPublicKey: identity.publicKey
         ))
-        return (PasspointClient(environment: environment, signer: identity.signer, transport: transport), grant)
+        let client = PasspointClient(environment: environment, appId: appId, signer: identity.signer,
+                                     transport: operationTransport ?? transport)
+        return (client, grant)
     }
 }
 
@@ -191,8 +180,8 @@ actor PasspointVault {
 
     private struct IssueRecord: Codable {
         let id: UUID
-        let createdAt: Date
         let csr: String
+        var submittedAt: Date?
         var receipt: Passpoint.Issuance?
     }
 
@@ -204,25 +193,47 @@ actor PasspointVault {
         self.now = now
     }
 
-    func prepareIssue(scope: String) throws -> PreparedIssue {
+    func prepareIssue(scope: String, legacyScope: String? = nil) throws -> PreparedIssue {
         let recordTag = scope + ".issue"
         if let data = try store.record(tag: recordTag) {
             let record = try JSONDecoder().decode(IssueRecord.self, from: data)
-            guard record.receipt != nil || now().timeIntervalSince(record.createdAt) < Self.receiptWindow,
-                  try store.key(tag: eapTag(scope, record.id)) != nil else {
+            try requireRetryWindow(record)
+            guard try store.key(tag: eapTag(scope, record.id)) != nil else {
                 throw PasspointProvisioner.Error.reconciliationRequired
             }
             return PreparedIssue(intent: .init(idempotencyKey: record.id, csrPEM: record.csr),
                                  identity: try existingIdentity(scope: scope), receipt: record.receipt)
+        }
+        if let legacyScope, try store.record(tag: legacyScope + ".issue") != nil {
+            throw PasspointProvisioner.Error.reconciliationRequired
         }
 
         let identity = try identity(for: loadOrCreateKey(tag: installationTag(scope)), tag: installationTag(scope))
         let id = UUID()
         let eap = PasspointDeviceKey(reference: try store.createEAPKey(tag: eapTag(scope, id)))
         let csr = try PasspointCSR.make(publicKey: eap.publicKeyBytes(), sign: eap.sign)
-        let record = IssueRecord(id: id, createdAt: now(), csr: csr, receipt: nil)
+        let record = IssueRecord(id: id, csr: csr, submittedAt: nil, receipt: nil)
         try store.saveRecord(JSONEncoder().encode(record), tag: recordTag, replacing: false)
         return PreparedIssue(intent: .init(idempotencyKey: id, csrPEM: csr), identity: identity, receipt: nil)
+    }
+
+    func markIssueSubmitted(scope: String, id: UUID) throws {
+        let tag = scope + ".issue"
+        guard let data = try store.record(tag: tag) else { throw PasspointProvisioner.Error.invalidRecord }
+        var record = try JSONDecoder().decode(IssueRecord.self, from: data)
+        guard record.id == id else { throw PasspointProvisioner.Error.invalidRecord }
+        try requireRetryWindow(record)
+        if record.submittedAt == nil && record.receipt == nil {
+            record.submittedAt = now()
+            try store.saveRecord(JSONEncoder().encode(record), tag: tag, replacing: true)
+        }
+    }
+
+    private func requireRetryWindow(_ record: IssueRecord) throws {
+        if record.receipt == nil, let submittedAt = record.submittedAt,
+           now().timeIntervalSince(submittedAt) >= Self.receiptWindow {
+            throw PasspointProvisioner.Error.reconciliationRequired
+        }
     }
 
     func completeIssue(scope: String, id: UUID, receipt: Passpoint.Issuance) throws {

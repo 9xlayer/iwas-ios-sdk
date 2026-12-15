@@ -1,5 +1,4 @@
 {
-    "environment": "sandbox",
-    "grantEndpoint": "https://your-backend.example/passpoint/grant",
-    "organizationAccessEndpoint": "https://your-backend.example/passpoint/organization-access"
+    "appId": "your-registered-app-id",
+    "environment": "sandbox"
 }
