@@ -104,7 +104,7 @@ actor PasspointVault {
 
     private func requireRetryWindow(_ record: IssueRecord) throws {
         if record.receipt == nil, let submittedAt = record.submittedAt,
-           now().timeIntervalSince(submittedAt) >= Self.receiptWindow {
+           !(0..<Self.receiptWindow).contains(now().timeIntervalSince(submittedAt)) {
             throw PasspointProvisioner.Error.reconciliationRequired
         }
     }

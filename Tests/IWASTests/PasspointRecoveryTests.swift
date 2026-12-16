@@ -45,8 +45,12 @@ private actor RecoveryServer {
     let old = try client("old")
     await #expect(throws: URLError.self) { try await old.addInstallation() }
     await #expect(throws: PasspointProvisioner.Error.reconciliationRequired) { try await old.issue() }
+    #expect(try await client("old").savedEnrollmentID() == nil)
     let first = try await client("old").addInstallation()
     let id = first.enrollmentId
+    #expect(try await client("old").savedEnrollmentID() == id)
+    #expect(try await client("old", app: "other").savedEnrollmentID() == nil)
+    #expect(try await client("new").savedEnrollmentID() == nil)
     #expect(try await old.issue().enrollmentId == id)
     let target = try client("new")
     await #expect(throws: PasspointProvisioner.Error.invalidAccountScope) {
@@ -69,8 +73,13 @@ private actor RecoveryServer {
     await #expect(throws: PasspointProvisioner.Error.reconciliationRequired) {
         try await client("unrelated").switchAccount(from: old, enrollmentID: id, confirmed: true)
     }
+    await #expect(throws: PasspointProvisioner.Error.reconciliationRequired) {
+        try await old.savedEnrollmentID()
+    }
     let next = try await client("new").switchAccount(from: old, enrollmentID: id, confirmed: true)
     #expect(next.enrollmentId == "target")
+    #expect(try await old.savedEnrollmentID() == nil)
+    #expect(try await client("new").savedEnrollmentID() == "target")
     #expect(try await target.issue().enrollmentId == next.enrollmentId)
     #expect(try await target.switchAccount(from: old, enrollmentID: id, confirmed: true).enrollmentId == "target")
     let grants = await server.grants
@@ -109,6 +118,7 @@ func replaceKeepsSelectionUntilMatchingStatus(terminal: String) async throws {
     }
     let result = try decoder.decode(Passpoint.RenewalIssuance.self, from: Data(json("renewal-issuance").utf8))
     try await vault.finishReplace(scope, intent.intent.idempotencyKey, result)
+    #expect(try await PasspointVault(store: store).savedEnrollmentID(scope) == id)
     let staged = try await vault.pendingReplace(scope)
     #expect(staged?.credential.credentialId == result.credential.credentialId)
     await #expect(throws: PasspointProvisioner.Error.reconciliationRequired) {
@@ -124,6 +134,7 @@ func replaceKeepsSelectionUntilMatchingStatus(terminal: String) async throws {
         }
         try await vault.reconcile(scope, decoder.decode(Passpoint.Enrollment.self, from: Data(state.utf8)))
     }
+    #expect(try await vault.savedEnrollmentID(scope) == (terminal == "PROMOTED" ? id : nil))
     let record = try await vault.readIssue(scope)
     if terminal == "PROMOTED" {
         #expect(record?.receipt?.credential.credentialId == result.credential.credentialId)

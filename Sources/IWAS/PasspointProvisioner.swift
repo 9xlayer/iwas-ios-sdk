@@ -87,6 +87,11 @@ public struct PasspointProvisioner: Sendable {
         self.transport = transport
     }
 
+    /// Returns a local status lookup ID without issuing a grant or replaying a request.
+    public func savedEnrollmentID() async throws -> String? {
+        try await vault.savedEnrollmentID(scope)
+    }
+
     /// Issues the initial credential, or returns the saved issuance receipt for this account.
     /// After an uncertain outcome, call again with the same account scope.
     public func issue() async throws -> Passpoint.Issuance {
