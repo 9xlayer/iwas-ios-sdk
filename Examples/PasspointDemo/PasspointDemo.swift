@@ -15,7 +15,8 @@ private struct DemoView: View {
     @State private var observation: Task<Void, Never>?
     @State private var configuration: PasspointConfiguration?
     @State private var configurationError: String?
-    @State private var session: PasspointProvisioner?
+    @State private var account: DemoAccount?
+    private var session: PasspointProvisioner? { account?.sdk }
     @State private var issuedHomeSP: String?
     @State private var enrollmentStatus = "Not checked"
     @State private var installationStatus = "Not started"
@@ -57,6 +58,13 @@ private struct DemoView: View {
                         .padding()
                         .background(.thinMaterial)
                     }
+                    if let account, let configuration {
+                        DemoActions(account: account, appID: configuration.appId, id: enrollmentID,
+                                    run: run, select: select)
+                            .id(account.scope)
+                            .disabled(busy)
+                    }
+                    if busy { ProgressView("Working…") }
                     if !message.isEmpty {
                         Label(message, systemImage: "info.circle")
                             .accessibilityIdentifier("setup-message")
@@ -98,6 +106,18 @@ private struct DemoView: View {
                     .interactiveDismissDisabled(busy)
             }
         }
+    }
+
+    private func select(_ next: DemoAccount, _ id: String?, _ note: String) {
+        observation?.cancel()
+        account = next
+        monitor = nil
+        enrollmentID = id
+        enrollmentStatus = "Not checked"
+        issuedHomeSP = nil
+        installationStatus = "Unverified"
+        message = note
+        if scenePhase == .active { refreshStatus(using: next.sdk) }
     }
 
     private func installReview(using session: PasspointProvisioner) -> some View {
@@ -142,6 +162,7 @@ private struct DemoView: View {
         observation = Task { @MainActor in
             do {
                 try await current.observe { snapshot in
+                    guard !Task.isCancelled else { return }
                     enrollmentStatus = snapshot.network.rawValue
                 }
             } catch {
@@ -182,20 +203,11 @@ private struct DemoView: View {
                 message = "Set IWAS_DEMO_GRANT_URL in your local Xcode Run scheme."
                 return
             }
-            let backend = try DemoBackend(
-                grantEndpoint: grantEndpoint,
-                token: loginToken
-            )
-            session = try PasspointProvisioner.configure(
-                accountScope: accountScope
-            ) { request in
-                try await backend.grant(for: request)
-            }
-            if let session {
-                run {
-                    enrollmentID = try await session.savedEnrollmentID()
-                    if scenePhase == .active { refreshStatus(using: session) }
-                }
+            let initial = try DemoAccount(endpoint: grantEndpoint, scope: accountScope, token: loginToken)
+            account = initial
+            run {
+                enrollmentID = try await initial.sdk.savedEnrollmentID()
+                if scenePhase == .active { refreshStatus(using: initial.sdk) }
             }
         } catch {
             message = "Check your demo backend URLs, account scope and session token."
@@ -248,6 +260,8 @@ private struct DemoView: View {
     }
 
     private func run(_ operation: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        observation?.cancel()
         busy = true
         message = ""
         Task {
@@ -260,6 +274,8 @@ private struct DemoView: View {
                 let code = failure.code ?? "HTTP_ERROR"
                 let trace = failure.traceId.map { " Trace ID: \($0)." } ?? ""
                 message = "IWAS returned \(failure.status) (\(code)).\(trace)"
+            } catch let failure as DemoActionError {
+                message = failure.rawValue
             } catch let failure as DemoBackend.Failure {
                 message = failure.userMessage
             } catch PasspointProvisioner.Error.reconciliationRequired {
@@ -268,93 +284,5 @@ private struct DemoView: View {
                 message = "The operation could not be completed. Check your connection and session."
             }
         }
-    }
-}
-
-
-private struct DemoBackend: Sendable {
-    enum Failure: Error {
-        case invalidConfiguration
-        case rejected(Int)
-        case invalidResponse
-
-        var userMessage: String {
-            switch self {
-            case .invalidConfiguration: "Check the HTTPS endpoint and session token."
-            case let .rejected(status): "The backend returned HTTP \(status)."
-            case .invalidResponse: "The backend returned an unexpected response."
-            }
-        }
-    }
-
-    private let grantEndpoint: URL
-    private let token: String
-    private let session: URLSession
-
-    init(grantEndpoint: String, token: String) throws {
-        let grant = try Self.httpsEndpoint(grantEndpoint)
-        guard !token.isEmpty, token.rangeOfCharacter(from: .whitespacesAndNewlines) == nil else {
-            throw Failure.invalidConfiguration
-        }
-        self.grantEndpoint = grant
-        self.token = token
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpShouldSetCookies = false
-        session = URLSession(configuration: configuration, delegate: RejectBackendRedirect(), delegateQueue: nil)
-    }
-
-    private static func httpsEndpoint(_ value: String) throws -> URL {
-        guard let parts = URLComponents(string: value), parts.scheme?.lowercased() == "https",
-              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
-              parts.fragment == nil, let url = parts.url else {
-            throw Failure.invalidConfiguration
-        }
-        return url
-    }
-
-    func grant(for input: PasspointProvisioner.GrantRequest) async throws -> String {
-        guard input.environment == .sandbox else { throw Failure.invalidConfiguration }
-        let reply: GrantReply = try await post(to: grantEndpoint, body: GrantBody(
-            appId: input.appId, environment: "sandbox", purpose: input.purpose, enrollmentId: input.enrollmentID,
-            installationPublicKey: input.installationPublicKey
-        ))
-        guard !reply.token.isEmpty else { throw Failure.invalidResponse }
-        return reply.token
-    }
-
-    private func post<Body: Encodable, Reply: Decodable>(to endpoint: URL, body: Body) async throws -> Reply {
-        var request = URLRequest(url: endpoint)
-        request.httpMethod = "POST"
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await session.data(for: request)
-        guard let http = response as? HTTPURLResponse else { throw Failure.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else { throw Failure.rejected(http.statusCode) }
-        guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
-            throw Failure.invalidResponse
-        }
-        return reply
-    }
-
-    private struct GrantBody: Encodable {
-        let appId: String
-        let environment: String
-        let purpose: PasspointProvisioner.GrantRequest.Purpose
-        let enrollmentId: String?
-        let installationPublicKey: PasspointInstallationPublicKey
-    }
-
-    private struct GrantReply: Decodable {
-        let token: String
-    }
-}
-
-private final class RejectBackendRedirect: NSObject, URLSessionTaskDelegate {
-    func urlSession(
-        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
-    ) {
-        completionHandler(nil)
     }
 }
