@@ -64,3 +64,18 @@ The same profile works at Passpoint-enabled venues in the organization. An activ
 ## License
 
 Released under the [Apache License 2.0](LICENSE).
+
+## Renew and rotate a credential
+
+Use the original account scope. The host app schedules renewal within 30 days of the active credential's `notAfter`. The backend enforces the window. The grant provider must support a fresh `manage` grant for the installation and enrollment.
+
+```swift
+let staged = try await provisioner.renewCredential(enrollmentID: enrollmentID)
+let setup = try await provisioner.setupWiFi()
+// Refresh after the device has attempted EAP and again on resume.
+let status = try await provisioner.enrollment(enrollmentID: enrollmentID)
+```
+
+The SDK persists a new Keychain key, CSR and operation ID. Retry the same method after an uncertain response within the 24-hour receipt window. A staged result can be reused until its overlap deadline. Handle `RENEW_NOT_DUE` by deferring renewal and `RECOVERY_REQUIRED` through recovery. On `reconciliationRequired`, read server status before another attempt.
+
+While pending, `issue()` retains the active receipt and foreground `setupWiFi()` selects the staged identity. Native installation requires a physical device with the configured entitlements. An applied or already-associated result does not confirm EAP. The SDK retires the original key only after a matching `PROMOTED` read with the replacement active. A matching `EXPIRED` or `CANCELLED` read discards pending material. Check the installed profile before restoring the original identity. After revocation, read status with `afterRevocation: true` to clear both EAP keys. The installation key remains available for status reads.

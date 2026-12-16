@@ -100,6 +100,27 @@ public struct PasspointProvisioner: Sendable {
         return receipt
     }
 
+    /// Stage a new credential. Only a matching promoted enrollment read retires the active key.
+    public func renewCredential(enrollmentID: String) async throws -> Passpoint.RenewalIssuance {
+        let identity = try await vault.existingIdentity(scope: scope)
+        let operation = try await vault.prepareRenewal(scope, enrollmentID)
+        if let staged = operation.replacement { return staged }
+        let (client, grant) = try await authorized(identity, purpose: .manage, enrollmentID: enrollmentID)
+        try Task.checkCancellation()
+        try await vault.submitRenewal(scope, enrollmentID, operation.id)
+        do {
+            let response = try await client.renewCredential(
+                enrollmentID: enrollmentID, grant: grant, intent: operation.intent
+            )
+            try await vault.finishRenewal(scope, enrollmentID, operation.id, response)
+            return response
+        } catch let failure as Passpoint.HTTPFailure where failure.status == 409 &&
+            (failure.code == "RENEW_NOT_DUE" || failure.code == "RECOVERY_REQUIRED") {
+            try await vault.finishRenewal(scope, enrollmentID, operation.id, nil)
+            throw failure
+        }
+    }
+
     /// Call from a foreground user action.
     @MainActor
     public func setupWiFi() async throws -> PasspointSetupResult {
@@ -127,7 +148,8 @@ public struct PasspointProvisioner: Sendable {
             try preflight()
             try Task.checkCancellation()
             stage = .issuance
-            let issued = try await issue()
+            let active = try await issue()
+            let issued = try await vault.installationReceipt(scope, active)
             enrollmentID = issued.enrollmentId
             guard issued.credential.notAfter > Date() else { throw PasspointSetupError.credentialExpired }
             try Task.checkCancellation()
@@ -152,6 +174,8 @@ public struct PasspointProvisioner: Sendable {
         }
         if enrollment.state == .revoked {
             try await vault.discardRevokedIssue(scope: scope, enrollmentID: enrollmentID)
+        } else {
+            try await vault.reconcile(scope, enrollment)
         }
         return enrollment
     }
@@ -172,7 +196,7 @@ public struct PasspointProvisioner: Sendable {
 
 actor PasspointVault {
     static let shared = PasspointVault(store: PasspointKeychain())
-    private static let receiptWindow: TimeInterval = 24 * 60 * 60
+    static let receiptWindow: TimeInterval = 24 * 60 * 60
 
     struct Identity: Sendable {
         let publicKey: PasspointInstallationPublicKey
@@ -185,15 +209,16 @@ actor PasspointVault {
         let receipt: Passpoint.Issuance?
     }
 
-    private struct IssueRecord: Codable {
+    struct IssueRecord: Codable {
         let id: UUID
         let csr: String
         var submittedAt: Date?
         var receipt: Passpoint.Issuance?
+        var rotation: Rotation?
     }
 
-    private let store: any PasspointKeyStore
-    private let now: @Sendable () -> Date
+    let store: any PasspointKeyStore
+    let now: @Sendable () -> Date
 
     init(store: any PasspointKeyStore, now: @escaping @Sendable () -> Date = { Date() }) {
         self.store = store
@@ -260,15 +285,25 @@ actor PasspointVault {
         guard record.receipt?.enrollmentId == enrollmentID else { return }
         // If record deletion fails, prepareIssue rejects a receipt with a missing key.
         // The installation key remains available for repeated status reads.
+        if let pending = record.rotation {
+            try store.removeEAPKey(tag: eapTag(scope, pending.id))
+        }
         try store.removeRevokedIssue(recordTag: tag, eapKeyTag: eapTag(scope, record.id))
     }
 
     func eapPublicKey(scope: String, issuance: Passpoint.Issuance) throws -> Data {
         guard let data = try store.record(tag: scope + ".issue"),
               let record = try? JSONDecoder().decode(IssueRecord.self, from: data),
-              record.receipt?.enrollmentId == issuance.enrollmentId,
-              record.receipt?.credential.credentialId == issuance.credential.credentialId,
-              let key = try store.key(tag: eapTag(scope, record.id)) else {
+              record.receipt?.enrollmentId == issuance.enrollmentId else {
+            throw PasspointSetupError.identityUnavailable
+        }
+        let keyID: UUID
+        if let pending = record.rotation, pending.replacement?.credential.credentialId == issuance.credential.credentialId {
+            keyID = pending.id
+        } else if record.receipt?.credential.credentialId == issuance.credential.credentialId {
+            keyID = record.id
+        } else { throw PasspointSetupError.identityUnavailable }
+        guard let key = try store.key(tag: eapTag(scope, keyID)) else {
             throw PasspointSetupError.identityUnavailable
         }
         return try PasspointDeviceKey(reference: key).publicKeyBytes()
@@ -307,7 +342,7 @@ actor PasspointVault {
 
     private func installationTag(_ scope: String) -> String { scope + ".installation" }
 
-    private func eapTag(_ scope: String, _ id: UUID) -> String { scope + ".eap." + id.uuidString }
+    func eapTag(_ scope: String, _ id: UUID) -> String { scope + ".eap." + id.uuidString }
 }
 
 private extension PasspointClient.Environment {

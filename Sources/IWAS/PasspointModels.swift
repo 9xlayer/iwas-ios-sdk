@@ -39,7 +39,7 @@ public enum Passpoint {
         public let overlapEndsAt: Date?
     }
 
-    public struct RenewalIssuance: Decodable, Sendable {
+    public struct RenewalIssuance: Codable, Sendable {
         public let enrollmentId: String
         public let profile: Profile
         public let credential: Credential
@@ -87,15 +87,15 @@ public enum Passpoint {
         }
     }
 
-    public struct RenewalStatus: Decodable, Sendable {
-        public enum State: String, Decodable, Sendable {
+    public struct RenewalStatus: Codable, Sendable {
+        public enum State: String, Codable, Sendable {
             case pendingEAP = "PENDING_EAP"
             case promoted = "PROMOTED"
             case expired = "EXPIRED"
             case cancelled = "CANCELLED"
         }
 
-        public enum Reason: String, Decodable, Sendable {
+        public enum Reason: String, Codable, Sendable {
             case overlapExpired = "OVERLAP_EXPIRED"
             case enrollmentRevoked = "ENROLLMENT_REVOKED"
             case superseded = "SUPERSEDED"
