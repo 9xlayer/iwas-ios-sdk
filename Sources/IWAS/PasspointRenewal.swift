@@ -17,7 +17,7 @@ extension PasspointVault {
             throw PasspointProvisioner.Error.reconciliationRequired
         }
         let record = try JSONDecoder().decode(IssueRecord.self, from: data)
-        guard record.receipt?.enrollmentId == enrollmentID else {
+        guard record.outgoing == nil, record.receipt?.enrollmentId == enrollmentID else {
             throw PasspointProvisioner.Error.reconciliationRequired
         }
         return record
@@ -95,7 +95,11 @@ extension PasspointVault {
     func reconcile(_ scope: String, _ status: Passpoint.Enrollment) throws {
         guard let data = try store.record(tag: scope + ".issue") else { return }
         var record = try JSONDecoder().decode(IssueRecord.self, from: data)
-        guard record.receipt?.enrollmentId == status.enrollmentId,
+        if record.selected == status.enrollmentId {
+            try reconcileReplace(scope, record, status)
+            return
+        }
+        guard record.outgoing == nil, record.receipt?.enrollmentId == status.enrollmentId,
               let rotation = record.rotation, let staged = rotation.replacement,
               let latest = status.latestRenewal,
               latest.operationId == staged.renewal.operationId,
@@ -110,7 +114,8 @@ extension PasspointVault {
                 throw PasspointProvisioner.Error.reconciliationRequired
             }
             retired = record.id
-            record = IssueRecord(id: rotation.id, csr: rotation.csr, receipt: staged.issuance)
+            record = IssueRecord(id: rotation.id, csr: rotation.csr, receipt: staged.issuance,
+                                 purpose: record.purpose, transfer: record.transfer, installation: record.installation)
         case .expired, .cancelled:
             guard status.activeCredentialId == record.receipt?.credential.credentialId,
                   status.pendingCredentialId == nil else { throw PasspointProvisioner.Error.reconciliationRequired }

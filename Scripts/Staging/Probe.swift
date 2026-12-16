@@ -28,7 +28,7 @@ private func exchange(_ tenant: String, _ action: String, _ id: String? = nil,
     let request = Request(tenant: tenant, action: action, id: id, key: key)
     try JSONEncoder().encode(request).write(to: folder.appendingPathComponent(name + ".request"), options: .atomic)
     let reply = folder.appendingPathComponent(name + ".reply")
-    for _ in 0..<400 {
+    for _ in 0..<1900 {
         if let token = try? String(contentsOf: reply, encoding: .utf8) {
             try FileManager.default.removeItem(at: reply)
             if token.isEmpty { throw Failure.rejected }
@@ -58,7 +58,10 @@ private struct Tenant {
     }
 
     func issue() async throws -> Passpoint.Issuance {
-        let r = try await sdk.issue()
+        try await register(sdk.issue())
+    }
+
+    func register(_ r: Passpoint.Issuance) async throws -> Passpoint.Issuance {
         _ = try await exchange(name, "register", r.enrollmentId)
         let again = try await Tenant(name, app: app, account: account).sdk.issue()
         try verify(again.enrollmentId == r.enrollmentId && again.credential.credentialId == r.credential.credentialId)
@@ -104,8 +107,11 @@ private func run() async throws {
     let account = UUID().uuidString
     let a = try await Tenant("a", app: exchange("a", "app"), account: account)
     let b = try await Tenant("b", app: exchange("b", "app"), account: account)
+    let added = try Tenant("added", app: a.app, account: account + "-installation")
+    let incoming = try Tenant("incoming", app: a.app, account: account + "-new")
+    let restored = try Tenant("restored", app: a.app, account: account + "-restored")
     defer {
-        for tenant in [a, b] {
+        for tenant in [a, b, added, incoming, restored] {
             try? PasspointKeychain().removeRevokedIssue(recordTag: tenant.scope + ".issue",
                                                         eapKeyTag: tenant.scope + ".installation")
         }
@@ -117,11 +123,48 @@ private func run() async throws {
     _ = try await exchange("a", "isolation")
     try await a.renewal(first)
     _ = try await exchange("a", "earlyRenewalPassed")
+    let extra = try await added.register(added.sdk.addInstallation())
+    try verify(extra.enrollmentId != first.enrollmentId && extra.profile.homeSp == first.profile.homeSp)
+    try await a.active(first)
+    let switched = try await incoming.register(incoming.sdk.switchAccount(
+        from: added.sdk, enrollmentID: extra.enrollmentId, confirmed: true
+    ))
+    try verify(switched.enrollmentId != extra.enrollmentId && switched.credential.credentialId != extra.credential.credentialId)
+    let replay = try await incoming.sdk.switchAccount(from: added.sdk, enrollmentID: extra.enrollmentId, confirmed: true)
+    try verify(replay.enrollmentId == switched.enrollmentId)
+    let old = try await added.sdk.enrollment(enrollmentID: extra.enrollmentId, afterRevocation: true)
+    try verify(old.state == .revoked && old.activeCredentialId == nil)
+    _ = try await exchange("added", "switched", extra.enrollmentId)
+    try await a.active(first)
+    try await b.active(other)
+    try await incoming.revoke(switched)
+    let repeated = try await incoming.sdk.enrollment(enrollmentID: switched.enrollmentId, afterRevocation: true)
+    try verify(repeated.state == .revoked)
     try await a.revoke(first)
     try await b.active(other)
     let fresh = try await a.issue()
     try verify(fresh.enrollmentId != first.enrollmentId && fresh.credential.credentialId != first.credential.credentialId)
-    try await a.revoke(fresh)
+    let list = try await restored.sdk.recoveryCandidates()
+    try verify(list.items.map(\.enrollmentId) == [fresh.enrollmentId])
+    let selected = fresh.enrollmentId
+    let recovery = try await restored.sdk.replaceInstallation(enrollmentID: selected)
+    _ = try await exchange("restored", "replaced", selected)
+    let repeatedRecovery = try await restored.sdk.replaceInstallation(enrollmentID: selected)
+    try verify(recovery.renewal.operationId == repeatedRecovery.renewal.operationId)
+    let state = try await restored.sdk.enrollment(enrollmentID: selected)
+    try verify(state.activeCredentialId == fresh.credential.credentialId)
+    try verify(state.pendingCredentialId == recovery.credential.credentialId)
+    try verify(state.latestRenewal?.state == .pendingEAP)
+    try verify(state.latestRenewal?.operationId == recovery.renewal.operationId)
+    let monitor = await PasspointLifecycle(provisioner: restored.sdk, enrollmentID: selected)
+    let pending = try await monitor.refresh()
+    try verify(pending.network == .pendingEAP && !pending.stale)
+    let restoredReceipt = try await PasspointVault.shared.pendingReplace(restored.scope)
+    try verify(restoredReceipt?.credential.credentialId == recovery.credential.credentialId)
+    try await b.active(other)
+    try await restored.revoke(fresh)
+    let revoked = try await monitor.refresh()
+    try verify(revoked.enrollment?.state == .revoked && revoked.network != .pendingEAP)
     try await b.revoke(other)
 }
 

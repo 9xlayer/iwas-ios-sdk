@@ -10,6 +10,9 @@ struct PasspointDemoApp: App {
 }
 
 private struct DemoView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var monitor: PasspointLifecycle?
+    @State private var observation: Task<Void, Never>?
     @State private var configuration: PasspointConfiguration?
     @State private var configurationError: String?
     @State private var session: PasspointProvisioner?
@@ -84,6 +87,11 @@ private struct DemoView: View {
             }
         }
         .task { loadConfiguration() }
+        .onChange(of: scenePhase) { phase in
+            observation?.cancel()
+            if phase == .active, let session, !busy { refreshStatus(using: session) }
+        }
+        .onDisappear { observation?.cancel() }
         .sheet(isPresented: $showsInstallReview) {
             if let session {
                 installReview(using: session)
@@ -128,14 +136,18 @@ private struct DemoView: View {
 
     private func refreshStatus(using session: PasspointProvisioner) {
         guard let enrollmentID else { return }
-        run {
-            enrollmentStatus = "Checking…"
+        observation?.cancel()
+        let current = monitor ?? PasspointLifecycle(provisioner: session, enrollmentID: enrollmentID)
+        monitor = current
+        observation = Task { @MainActor in
             do {
-                let enrollment = try await session.enrollment(enrollmentID: enrollmentID)
-                enrollmentStatus = enrollment.state.rawValue
+                try await current.observe { snapshot in
+                    enrollmentStatus = snapshot.network.rawValue
+                }
             } catch {
-                enrollmentStatus = "Check failed"
-                throw error
+                if !Task.isCancelled {
+                    enrollmentStatus = current.snapshot.network.rawValue + " (stale)"
+                }
             }
         }
     }
@@ -189,7 +201,10 @@ private struct DemoView: View {
         installationStatus = "Preparing…"
         do {
             let result = try await session.setupWiFi()
+            if enrollmentID != result.issuance.enrollmentId { monitor = nil }
             enrollmentID = result.issuance.enrollmentId
+            refreshStatus(using: session)
+            monitor?.installation(result.configuration == .applied ? .applied : .alreadyAssociated)
             issuedHomeSP = result.issuance.profile.homeSp
             switch result.configuration {
             case .applied:
@@ -198,7 +213,12 @@ private struct DemoView: View {
                 installationStatus = "Already associated. Credential confirmation pending."
             }
         } catch let failure as PasspointSetupFailure {
-            if let id = failure.enrollmentID { enrollmentID = id }
+            if let id = failure.enrollmentID {
+                if enrollmentID != id { monitor = nil }
+                enrollmentID = id
+                refreshStatus(using: session)
+                monitor?.installation(.failed)
+            }
             installationStatus = failure.stage == .installation ? failure.localizedDescription : "Not applied"
             throw failure
         } catch {

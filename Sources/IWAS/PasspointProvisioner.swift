@@ -7,6 +7,10 @@ public struct PasspointProvisioner: Sendable {
     public struct GrantRequest: Sendable {
         public enum Purpose: String, Encodable, Sendable {
             case issue
+            case recoveryList = "recovery_list"
+            case recoveryReplace = "recovery_replace"
+            case recoveryAdd = "recovery_add"
+            case accountSwitch = "account_switch"
             case manage
             case status
         }
@@ -86,16 +90,62 @@ public struct PasspointProvisioner: Sendable {
     /// Issues the initial credential, or returns the saved issuance receipt for this account.
     /// After an uncertain outcome, call again with the same account scope.
     public func issue() async throws -> Passpoint.Issuance {
-        let pending = try await vault.prepareIssue(scope: scope, legacyScope: legacyScope)
+        try await provision(.issue)
+    }
+
+    public func recoveryCandidates(cursor: String? = nil) async throws -> Passpoint.RecoveryCandidates {
+        let identity = try await vault.discoveryIdentity(scope)
+        let (client, token) = try await authorized(identity, purpose: .recoveryList, enrollmentID: nil)
+        return try await client.recoveryCandidates(grant: token, cursor: cursor)
+    }
+
+    /// A new installation has no usable predecessor key. Preserve the selected enrollment.
+    public func replaceInstallation(enrollmentID: String) async throws -> Passpoint.RenewalIssuance {
+        guard !enrollmentID.isEmpty else { throw Error.invalidRecord }
+        let pending = try await vault.prepareIssue(scope: scope, legacyScope: legacyScope,
+                                                   purpose: .recoveryReplace, selected: enrollmentID)
+        if let result = pending.replacement { return result }
+        let (client, token) = try await authorized(
+            pending.identity, purpose: .recoveryReplace, enrollmentID: enrollmentID
+        ) { request in
+            try await vault.markIssueSubmitted(scope: scope, id: pending.intent.idempotencyKey)
+            return try await transport(request)
+        }
+        let result = try await client.replaceInstallation(enrollmentID: enrollmentID, grant: token, intent: pending.intent)
+        try await vault.finishReplace(scope, pending.intent.idempotencyKey, result)
+        return result
+    }
+
+    /// Use a fresh installation scope after step-up in the tenant app.
+    public func addInstallation() async throws -> Passpoint.Issuance {
+        try await provision(.recoveryAdd)
+    }
+
+    /// Invoke on the incoming authenticated account after explicit user confirmation.
+    public func switchAccount(from source: Self, enrollmentID: String, confirmed: Bool) async throws -> Passpoint.Issuance {
+        guard confirmed, !enrollmentID.isEmpty, scope != source.scope, appId == source.appId,
+              environment == source.environment else { throw Error.invalidAccountScope }
+        return try await provision(.accountSwitch, transfer: .init(source: source.scope, enrollmentID: enrollmentID))
+    }
+
+    private func provision(_ purpose: GrantRequest.Purpose, transfer: PasspointVault.Transfer? = nil) async throws -> Passpoint.Issuance {
+        let pending = try await vault.prepareIssue(scope: scope, legacyScope: legacyScope, purpose: purpose, transfer: transfer)
         if let receipt = pending.receipt { return receipt }
         let (client, grant) = try await authorized(
-            pending.identity, purpose: .issue, enrollmentID: nil
+            pending.identity, purpose: purpose, enrollmentID: transfer?.enrollmentID
         ) { request in
             try Task.checkCancellation()
             try await vault.markIssueSubmitted(scope: scope, id: pending.intent.idempotencyKey)
             return try await transport(request)
         }
-        let receipt = try await client.issue(grant: grant, intent: pending.intent)
+        let receipt: Passpoint.Issuance
+        if let transfer {
+            receipt = try await client.switchAccount(enrollmentID: transfer.enrollmentID, grant: grant, intent: pending.intent)
+        } else if purpose == .recoveryAdd {
+            receipt = try await client.addInstallation(grant: grant, intent: pending.intent)
+        } else {
+            receipt = try await client.issue(grant: grant, intent: pending.intent)
+        }
         try await vault.completeIssue(scope: scope, id: pending.intent.idempotencyKey, receipt: receipt)
         return receipt
     }
@@ -148,8 +198,13 @@ public struct PasspointProvisioner: Sendable {
             try preflight()
             try Task.checkCancellation()
             stage = .issuance
-            let active = try await issue()
-            let issued = try await vault.installationReceipt(scope, active)
+            let issued: Passpoint.Issuance
+            if let recovered = try await vault.pendingReplace(scope) {
+                issued = recovered
+            } else {
+                let active = try await issue()
+                issued = try await vault.installationReceipt(scope, active)
+            }
             enrollmentID = issued.enrollmentId
             guard issued.credential.notAfter > Date() else { throw PasspointSetupError.credentialExpired }
             try Task.checkCancellation()
@@ -164,7 +219,7 @@ public struct PasspointProvisioner: Sendable {
     }
 
     public func enrollment(enrollmentID: String, afterRevocation: Bool = false) async throws -> Passpoint.Enrollment {
-        let identity = try await vault.existingIdentity(scope: scope)
+        let identity = try await vault.existingIdentity(scope: scope, statusID: afterRevocation ? enrollmentID : nil)
         let (client, grant) = try await authorized(
             identity, purpose: afterRevocation ? .status : .manage, enrollmentID: enrollmentID
         )
@@ -192,157 +247,6 @@ public struct PasspointProvisioner: Sendable {
                                      transport: operationTransport ?? transport)
         return (client, grant)
     }
-}
-
-actor PasspointVault {
-    static let shared = PasspointVault(store: PasspointKeychain())
-    static let receiptWindow: TimeInterval = 24 * 60 * 60
-
-    struct Identity: Sendable {
-        let publicKey: PasspointInstallationPublicKey
-        let signer: PasspointProofSigner
-    }
-
-    struct PreparedIssue: Sendable {
-        let intent: Passpoint.CredentialIntent
-        let identity: Identity
-        let receipt: Passpoint.Issuance?
-    }
-
-    struct IssueRecord: Codable {
-        let id: UUID
-        let csr: String
-        var submittedAt: Date?
-        var receipt: Passpoint.Issuance?
-        var rotation: Rotation?
-    }
-
-    let store: any PasspointKeyStore
-    let now: @Sendable () -> Date
-
-    init(store: any PasspointKeyStore, now: @escaping @Sendable () -> Date = { Date() }) {
-        self.store = store
-        self.now = now
-    }
-
-    func prepareIssue(scope: String, legacyScope: String? = nil) throws -> PreparedIssue {
-        let recordTag = scope + ".issue"
-        if let data = try store.record(tag: recordTag) {
-            let record = try JSONDecoder().decode(IssueRecord.self, from: data)
-            try requireRetryWindow(record)
-            guard try store.key(tag: eapTag(scope, record.id)) != nil else {
-                throw PasspointProvisioner.Error.reconciliationRequired
-            }
-            return PreparedIssue(intent: .init(idempotencyKey: record.id, csrPEM: record.csr),
-                                 identity: try existingIdentity(scope: scope), receipt: record.receipt)
-        }
-        if let legacyScope, try store.record(tag: legacyScope + ".issue") != nil {
-            throw PasspointProvisioner.Error.reconciliationRequired
-        }
-
-        let identity = try identity(for: loadOrCreateKey(tag: installationTag(scope)), tag: installationTag(scope))
-        let id = UUID()
-        let eap = PasspointDeviceKey(reference: try store.createEAPKey(tag: eapTag(scope, id)))
-        let csr = try PasspointCSR.make(publicKey: eap.publicKeyBytes(), sign: eap.sign)
-        let record = IssueRecord(id: id, csr: csr, submittedAt: nil, receipt: nil)
-        try store.saveRecord(JSONEncoder().encode(record), tag: recordTag, replacing: false)
-        return PreparedIssue(intent: .init(idempotencyKey: id, csrPEM: csr), identity: identity, receipt: nil)
-    }
-
-    func markIssueSubmitted(scope: String, id: UUID) throws {
-        let tag = scope + ".issue"
-        guard let data = try store.record(tag: tag) else { throw PasspointProvisioner.Error.invalidRecord }
-        var record = try JSONDecoder().decode(IssueRecord.self, from: data)
-        guard record.id == id else { throw PasspointProvisioner.Error.invalidRecord }
-        try requireRetryWindow(record)
-        if record.submittedAt == nil && record.receipt == nil {
-            record.submittedAt = now()
-            try store.saveRecord(JSONEncoder().encode(record), tag: tag, replacing: true)
-        }
-    }
-
-    private func requireRetryWindow(_ record: IssueRecord) throws {
-        if record.receipt == nil, let submittedAt = record.submittedAt,
-           now().timeIntervalSince(submittedAt) >= Self.receiptWindow {
-            throw PasspointProvisioner.Error.reconciliationRequired
-        }
-    }
-
-    func completeIssue(scope: String, id: UUID, receipt: Passpoint.Issuance) throws {
-        let tag = scope + ".issue"
-        guard let data = try store.record(tag: tag) else { throw PasspointProvisioner.Error.invalidRecord }
-        var record = try JSONDecoder().decode(IssueRecord.self, from: data)
-        guard record.id == id else { throw PasspointProvisioner.Error.invalidRecord }
-        record.receipt = receipt
-        try store.saveRecord(JSONEncoder().encode(record), tag: tag, replacing: true)
-    }
-
-    func discardRevokedIssue(scope: String, enrollmentID: String) throws {
-        // Re-read inside the actor. The status request may predate a new issuance.
-        let tag = scope + ".issue"
-        guard let data = try store.record(tag: tag) else { return }
-        let record = try JSONDecoder().decode(IssueRecord.self, from: data)
-        guard record.receipt?.enrollmentId == enrollmentID else { return }
-        // If record deletion fails, prepareIssue rejects a receipt with a missing key.
-        // The installation key remains available for repeated status reads.
-        if let pending = record.rotation {
-            try store.removeEAPKey(tag: eapTag(scope, pending.id))
-        }
-        try store.removeRevokedIssue(recordTag: tag, eapKeyTag: eapTag(scope, record.id))
-    }
-
-    func eapPublicKey(scope: String, issuance: Passpoint.Issuance) throws -> Data {
-        guard let data = try store.record(tag: scope + ".issue"),
-              let record = try? JSONDecoder().decode(IssueRecord.self, from: data),
-              record.receipt?.enrollmentId == issuance.enrollmentId else {
-            throw PasspointSetupError.identityUnavailable
-        }
-        let keyID: UUID
-        if let pending = record.rotation, pending.replacement?.credential.credentialId == issuance.credential.credentialId {
-            keyID = pending.id
-        } else if record.receipt?.credential.credentialId == issuance.credential.credentialId {
-            keyID = record.id
-        } else { throw PasspointSetupError.identityUnavailable }
-        guard let key = try store.key(tag: eapTag(scope, keyID)) else {
-            throw PasspointSetupError.identityUnavailable
-        }
-        return try PasspointDeviceKey(reference: key).publicKeyBytes()
-    }
-
-    func existingIdentity(scope: String) throws -> Identity {
-        guard let key = try store.key(tag: installationTag(scope)) else {
-            throw PasspointProvisioner.Error.reconciliationRequired
-        }
-        return try identity(for: key, tag: installationTag(scope))
-    }
-
-    private func identity(for reference: SecKey, tag: String) throws -> Identity {
-        let key = PasspointDeviceKey(reference: reference)
-        let publicKey = PasspointInstallationPublicKey(
-            try P256.Signing.PublicKey(x963Representation: key.publicKeyBytes())
-        )
-        let signer = PasspointProofSigner.es256(publicKey: publicKey) { message in
-            try await self.signInstallation(message, tag: tag)
-        }
-        return Identity(publicKey: publicKey, signer: signer)
-    }
-
-    private func signInstallation(_ message: Data, tag: String) throws -> Data {
-        guard let reference = try store.key(tag: tag) else {
-            throw PasspointProvisioner.Error.reconciliationRequired
-        }
-        let signature = try PasspointDeviceKey(reference: reference).sign(message)
-        return try P256.Signing.ECDSASignature(derRepresentation: signature).rawRepresentation
-    }
-
-    private func loadOrCreateKey(tag: String) throws -> SecKey {
-        if let key = try store.key(tag: tag) { return key }
-        return try store.createKey(tag: tag)
-    }
-
-    private func installationTag(_ scope: String) -> String { scope + ".installation" }
-
-    func eapTag(_ scope: String, _ id: UUID) -> String { scope + ".eap." + id.uuidString }
 }
 
 private extension PasspointClient.Environment {
