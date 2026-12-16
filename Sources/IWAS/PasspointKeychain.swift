@@ -7,6 +7,7 @@ protocol PasspointKeyStore: Sendable {
     func createEAPKey(tag: String) throws -> SecKey
     func record(tag: String) throws -> Data?
     func saveRecord(_ data: Data, tag: String, replacing: Bool) throws
+    func removeRevokedIssue(recordTag: String, eapKeyTag: String) throws
 }
 
 extension PasspointKeyStore {
@@ -79,6 +80,19 @@ struct PasspointKeychain: PasspointKeyStore {
             query[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             query[kSecValueData] = data
             try check(SecItemAdd(query as CFDictionary, nil))
+        }
+    }
+
+    func removeRevokedIssue(recordTag: String, eapKeyTag: String) throws {
+        var key = keyQuery(eapKeyTag)
+        #if os(iOS) && !targetEnvironment(simulator)
+        if let group = PasspointNativeInstaller.configuredAccessGroup {
+            key[kSecAttrAccessGroup] = group
+        }
+        #endif
+        for query in [key, recordQuery(recordTag)] {
+            let status = SecItemDelete(query as CFDictionary)
+            if status != errSecItemNotFound { try check(status) }
         }
     }
 

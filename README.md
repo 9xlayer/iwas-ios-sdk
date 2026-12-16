@@ -53,6 +53,8 @@ The SDK issues or reuses the credential, and asks iOS to apply the profile. iOS 
 
 Retry with the same provisioner configuration after a temporary grant callback or network failure. An issue request with an uncertain outcome can be retried for 24 hours after its first submission. If the SDK reports `reconciliationRequired`, reconcile the enrollment with your backend and use the approved recovery flow.
 
+After revocation, call `try await provisioner.enrollment(enrollmentID: id, afterRevocation: true)` with a backend that supports read-only status grants. A verified `REVOKED` response clears only the matching local issue record and its EAP private key. The installation key remains available for status reads. A later explicit setup requires a fresh issue grant, CSR and idempotency key. The SDK does not poll for revocation, remove a saved Wi-Fi configuration or verify disconnection.
+
 An existing Keychain issue record from an SDK version that used an account and environment without an App ID needs reconciliation. The SDK preserves that record and asks for backend recovery before setup can proceed.
 
 The same profile works at Passpoint-enabled venues in the organization. An active venue `DENY` overrides organization access at that venue. The backend manages exceptions, and the app does not install a second profile when a customer moves to another venue.

@@ -158,7 +158,7 @@ import Testing
     #expect(await production.requests.first?.url?.host == "getiwas.com")
 }
 
-private func provisioner(
+func provisioner(
     vault: PasspointVault, backend: IssueBackend, scope: String = "tenant-A:account-A",
     environment: PasspointClient.Environment = .sandbox, appId: String = "app-A"
 ) throws -> PasspointProvisioner {
@@ -168,7 +168,10 @@ private func provisioner(
     }
 }
 
-private actor IssueBackend {
+actor IssueBackend {
+    var revoked = false
+    func revoke() { revoked = true }
+
     private(set) var requests: [URLRequest] = []
     private(set) var grants: [PasspointProvisioner.GrantRequest] = []
 
@@ -192,10 +195,15 @@ private actor IssueBackend {
         if loseFirstRequest && requests.count == 1 { throw URLError(.networkConnectionLost) }
         let read = request.httpMethod == "GET"
         let fixture = try #require(Bundle.module.url(
-            forResource: read ? "enrollment-pending" : "issuance", withExtension: "json", subdirectory: "Fixtures"
+            forResource: read ? (revoked ? "enrollment-revoked" : "enrollment-pending") : "issuance", withExtension: "json", subdirectory: "Fixtures"
         ))
         let url = try #require(request.url)
         var body = try Data(contentsOf: fixture)
+        if !read && revoked {
+            body = Data(String(decoding: body, as: UTF8.self)
+                .replacingOccurrences(of: "enrollment-A", with: "enrollment-new")
+                .replacingOccurrences(of: "credential-A1", with: "credential-new").utf8)
+        }
         if !read && futureExpiry {
             let original = String(decoding: body, as: UTF8.self)
             let expiry = Date.now.addingTimeInterval(86_400).formatted(.iso8601)
@@ -207,7 +215,7 @@ private actor IssueBackend {
     }
 }
 
-private final class MemoryKeyStore: PasspointKeyStore, @unchecked Sendable {
+final class MemoryKeyStore: PasspointKeyStore, @unchecked Sendable {
     private let lock = NSLock()
     private var keys: [String: Data] = [:]
     private var records: [String: Data] = [:]
@@ -232,6 +240,13 @@ private final class MemoryKeyStore: PasspointKeyStore, @unchecked Sendable {
         try lock.withLock {
             try #require((records[tag] != nil) == replacing)
             records[tag] = data
+        }
+    }
+
+    func removeRevokedIssue(recordTag: String, eapKeyTag: String) throws {
+        lock.withLock {
+            keys[eapKeyTag] = nil
+            records[recordTag] = nil
         }
     }
 

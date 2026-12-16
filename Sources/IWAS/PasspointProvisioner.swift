@@ -146,7 +146,14 @@ public struct PasspointProvisioner: Sendable {
         let (client, grant) = try await authorized(
             identity, purpose: afterRevocation ? .status : .manage, enrollmentID: enrollmentID
         )
-        return try await client.enrollment(enrollmentID: enrollmentID, grant: grant)
+        let enrollment = try await client.enrollment(enrollmentID: enrollmentID, grant: grant)
+        guard enrollment.enrollmentId == enrollmentID else {
+            throw Passpoint.ClientError.invalidResponse(status: 200)
+        }
+        if enrollment.state == .revoked {
+            try await vault.discardRevokedIssue(scope: scope, enrollmentID: enrollmentID)
+        }
+        return enrollment
     }
 
     private func authorized(
@@ -243,6 +250,17 @@ actor PasspointVault {
         guard record.id == id else { throw PasspointProvisioner.Error.invalidRecord }
         record.receipt = receipt
         try store.saveRecord(JSONEncoder().encode(record), tag: tag, replacing: true)
+    }
+
+    func discardRevokedIssue(scope: String, enrollmentID: String) throws {
+        // Re-read inside the actor. The status request may predate a new issuance.
+        let tag = scope + ".issue"
+        guard let data = try store.record(tag: tag) else { return }
+        let record = try JSONDecoder().decode(IssueRecord.self, from: data)
+        guard record.receipt?.enrollmentId == enrollmentID else { return }
+        // If record deletion fails, prepareIssue rejects a receipt with a missing key.
+        // The installation key remains available for repeated status reads.
+        try store.removeRevokedIssue(recordTag: tag, eapKeyTag: eapTag(scope, record.id))
     }
 
     func eapPublicKey(scope: String, issuance: Passpoint.Issuance) throws -> Data {
