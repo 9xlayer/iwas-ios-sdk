@@ -191,7 +191,12 @@ private struct DemoView: View {
             ) { request in
                 try await backend.grant(for: request)
             }
-            message = ""
+            if let session {
+                run {
+                    enrollmentID = try await session.savedEnrollmentID()
+                    if scenePhase == .active { refreshStatus(using: session) }
+                }
+            }
         } catch {
             message = "Check your demo backend URLs, account scope and session token."
         }

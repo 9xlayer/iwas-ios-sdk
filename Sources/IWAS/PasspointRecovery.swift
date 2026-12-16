@@ -6,6 +6,12 @@ extension PasspointVault {
         let enrollmentID: String
     }
 
+    func savedEnrollmentID(_ scope: String) throws -> String? {
+        guard let record = try readIssue(scope) else { return nil }
+        guard record.outgoing == nil else { throw PasspointProvisioner.Error.reconciliationRequired }
+        return record.replacement?.enrollmentId ?? record.receipt?.enrollmentId
+    }
+
     func readIssue(_ scope: String) throws -> IssueRecord? {
         guard let data = try store.record(tag: scope + ".issue") else { return nil }
         return try JSONDecoder().decode(IssueRecord.self, from: data)
