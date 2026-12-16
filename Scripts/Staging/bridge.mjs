@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync, writeFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import assert from 'node:assert/strict'
@@ -19,18 +20,30 @@ const tenants = new Map([['a', load(process.env.IWAS_SANDBOX_A)], ['b', load(pro
 assert.notEqual(tenants.get('a').app, tenants.get('b').app)
 
 async function call(t, path, expected, body, method = 'POST', operation = randomUUID()) {
-  const response = await fetch('https://staging.getiwas.com/api/v1/passpoint/' + path, {
-    method, redirect: 'error', signal: AbortSignal.timeout(12000),
-    headers: {Authorization: 'Bearer ' + t.key, 'Idempotency-Key': operation, 'Content-Type': 'application/json'},
-    body: JSON.stringify(body),
-  })
-  const data = await response.json()
-  if (response.status !== expected) throw Error('Unexpected HTTP ' + response.status + ' ' + (data.code ?? ''))
-  return data
+  // Leave quota for the subsequent SDK request as well as the host grant request.
+  const spacingMs = 2200
+  await sleep(spacingMs)
+  for (let attempt = 0; ; attempt++) {
+    const response = await fetch('https://staging.getiwas.com/api/v1/passpoint/' + path, {
+      method, redirect: 'error', signal: AbortSignal.timeout(20000),
+      headers: {Authorization: 'Bearer ' + t.key, 'Idempotency-Key': operation, 'Content-Type': 'application/json'},
+      body: JSON.stringify(body),
+    })
+    const data = await response.json()
+    if (response.status === expected) return data
+    const wait = Number(response.headers.get('retry-after'))
+    if (response.status === 429 && attempt < 2 && wait > 0 && wait <= 60) {
+      await sleep((wait + 1) * 1000)
+      continue
+    }
+    throw Error('Unexpected HTTP ' + response.status + ' ' + (data.code ?? ''))
+  }
 }
-async function mint(t, purpose, enrollmentId, expected = 201, subject = subjectRef) {
+async function mint(t, purpose, enrollmentId, expected = 201, subject = t.subject ?? subjectRef) {
   const data = await call(t, 'enrollment-tokens', expected, {
     subjectRef: subject, installationKey: t.jwk, purpose, enrollmentId,
+    ...(['account_switch', 'recovery_add', 'recovery_list', 'recovery_replace'].includes(purpose) ? {stepUpAt: new Date(Date.now() - 3000).toISOString()} : {}),
+    ...(purpose === 'account_switch' ? {confirmed: true} : {}),
   })
   if (expected === 201) {
     assert(data.accessToken && data.tokenType === 'DPoP')
@@ -72,13 +85,53 @@ async function handle({tenant, action, key, id}) {
     t.jwk ??= key
     assert.deepEqual(key, t.jwk)
   }
+  if (action === 'recovery_list') {
+    assert(tenant === 'restored' && !id && key)
+    return mint(t, action)
+  }
+  if (action === 'recovery_replace' || action === 'replaced') {
+    const source = tenants.get('a')
+    assert(tenant === 'restored' && records.get(id)?.owner === source && !records.get(id).revoked)
+    assert.notDeepEqual(source.jwk, t.jwk)
+    if (action === 'recovery_replace') {
+      assert(key)
+      await mint({...tenants.get('b'), jwk: key}, action, id, 404)
+      return mint(t, action, id)
+    }
+    await mint(t, 'manage', id)
+    records.get(id).owner = t
+    await mint(source, 'manage', id, 404)
+    return 'ok'
+  }
+  if (action === 'recovery_add') {
+    assert(tenant === 'added' && key && !id)
+    assert.notDeepEqual(key, tenants.get('a').jwk)
+    return mint(t, action)
+  }
+  if (action === 'account_switch') {
+    const source = tenants.get('added')
+    assert(tenant === 'incoming' && records.get(id)?.owner === source)
+    assert.deepEqual(source.jwk, key)
+    await mint({...tenants.get('b'), jwk: key}, action, id, 404, t.subject)
+    await mint(tenants.get('a'), action, id, 404, t.subject)
+    await mint(source, action, id, 404)
+    return mint(t, action, id)
+  }
+  if (action === 'switched') {
+    assert(tenant === 'added' && records.get(id)?.owner === t)
+    records.get(id).revoked = true
+    const target = [...records].find(([, item]) => item.owner === tenants.get('incoming'))
+    assert(target)
+    await mint(t, 'manage', target[0], 404)
+    return 'ok'
+  }
   if (action === 'app') return t.app
   if (action === 'issue') {
     assert(!id && key)
     return mint(t, 'issue')
   }
   if (action === 'register') {
-    assert(id && !records.has(id) && records.size < 3)
+    assert(id && !records.has(id) && records.size < 5)
     // Prove the ID is bound to this run's random subject and installation before any write.
     await mint(t, 'manage', id)
     records.set(id, {owner: t, operation: randomUUID(), revoked: false})
@@ -87,6 +140,9 @@ async function handle({tenant, action, key, id}) {
     assert.equal(new Set([...records.values()].map(item => item.owner)).size, 2)
     assert.notDeepEqual(tenants.get('a').jwk, tenants.get('b').jwk)
     await isolate()
+    tenants.set('restored', {...tenants.get('a'), jwk: undefined})
+    tenants.set('added', {...tenants.get('a'), jwk: undefined})
+    tenants.set('incoming', {...tenants.get('a'), jwk: undefined, subject: 'new-' + subjectRef})
   } else if (action !== 'earlyRenewalPassed') {
     assert(records.get(id)?.owner === t)
     if (action === 'revoke') await revoke(id)
@@ -99,16 +155,16 @@ async function handle({tenant, action, key, id}) {
 }
 
 async function run() {
-  const deadline = Date.now() + 180000
+  const deadline = Date.now() + 420000
   while (Date.now() < deadline) {
     for (const name of readdirSync(folder)) {
       const path = join(folder, name)
       if (name === 'result') {
         const result = readFileSync(path, 'utf8')
         assert.equal(result, 'PASS')
-        assert.equal(records.size, 3)
+        assert.equal(records.size, 5)
         assert([...records.values()].every(r => r.revoked))
-        console.log('PASS: shared EAP, isolation, early renewal, revoke and reissue')
+        console.log('PASS: shared EAP, isolation, early renewal, add, switch, revoke, reissue, list and replace')
         return
       }
       if (!/^[0-9a-f-]{36}\.request$/i.test(name)) continue
@@ -125,8 +181,17 @@ async function run() {
 }
 try {
   await run()
+} catch (error) {
+  console.error('Regression failed:', error.message)
+  process.exitCode = 1
 } finally {
   const results = await Promise.allSettled([...records.keys()].map(revoke))
-  assert(results.every(r => r.status === 'fulfilled'), 'Sandbox revocation failed')
+  if (results.some(r => r.status === 'rejected')) {
+    const filename = join(tmpdir(), 'iwas-revoke-' + randomUUID() + '.json')
+    const outstanding = [...records].filter(([, item]) => !item.revoked)
+      .map(([id, item]) => ({id, app: item.owner.app, operation: item.operation}))
+    writeFileSync(filename, JSON.stringify(outstanding), {mode: 0o600, flag: 'wx'})
+    throw Error('Sandbox revocation incomplete. Retry using the private operation list at ' + filename)
+  }
   console.log('Revoked registered enrollments:', records.size)
 }

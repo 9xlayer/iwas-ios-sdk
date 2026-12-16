@@ -79,3 +79,26 @@ let status = try await provisioner.enrollment(enrollmentID: enrollmentID)
 The SDK persists a new Keychain key, CSR and operation ID. Retry the same method after an uncertain response within the 24-hour receipt window. A staged result can be reused until its overlap deadline. Handle `RENEW_NOT_DUE` by deferring renewal and `RECOVERY_REQUIRED` through recovery. On `reconciliationRequired`, read server status before another attempt.
 
 While pending, `issue()` retains the active receipt and foreground `setupWiFi()` selects the staged identity. Native installation requires a physical device with the configured entitlements. An applied or already-associated result does not confirm EAP. The SDK retires the original key only after a matching `PROMOTED` read with the replacement active. A matching `EXPIRED` or `CANCELLED` read discards pending material. Check the installed profile before restoring the original identity. After revocation, read status with `afterRevocation: true` to clear both EAP keys. The installation key remains available for status reads.
+
+## Recovery and account switch
+
+Use a stable account scope per tenant installation. Reopen the provisioner with the same scope after a restart. The tenant backend must derive the subject from the authenticated session and provide fresh step-up evidence for each recovery grant. Never ship tenant secrets in the app.
+
+- Call `recoveryCandidates(cursor:)` to list candidates. Use `nextCursor` for additional pages. Listing uses `recovery_list` and does not select an enrollment.
+- After explicit selection, call `replaceInstallation(enrollmentID:)` on a fresh scope. The backend mints `recovery_replace` for the selected ID. The replacement keeps the enrollment and existing grants. Call `setupWiFi()` and refresh enrollment to observe EAP confirmation. The new installation cannot use the predecessor key. A pending replacement blocks initial issue.
+- To keep the original installation, use `addInstallation()` with a fresh scope and a `recovery_add` grant.
+- For a switch, authenticate the incoming account, obtain confirmation and call `incoming.switchAccount(from: outgoing, enrollmentID: id, confirmed: true)`. Use distinct account scopes within the same app and environment. The incoming provider must mint `account_switch` with recent step-up and verified confirmation. This operation uses the source installation key with a fresh EAP key. A switch revokes the source enrollment.
+
+Retry the same operation, scope and enrollment after an uncertain response. On reconciliation errors, check backend state. Use the read-only status grant for a revoked source. Keychain state alone does not verify a saved Wi-Fi profile.
+
+## Observe the lifecycle
+
+Create one `PasspointLifecycle` for the signed-in provisioner and enrollment ID. Report the local installation outcome with `installation`. Use `refresh` for a single read and `observe` for a foreground sequence. Each read requests a read-only `status` grant. Configure the tenant backend to allow that grant for the last bound identity after revocation.
+
+Observation reads immediately and polls only while EAP or enforcement is pending, waiting 1, 2, 4, 8 and 16 seconds. Cancel the task or job on pause, logout or account change. Refresh after a mutation and on resume. The monitor keeps the last verified enrollment in memory on failure, marks the snapshot stale and propagates the error. After a cold start, restore the correct account and enrollment ID before reading status. Never replay a mutation to refresh the screen.
+
+Local installation is independent from network state. Check the operation ID for the expected renewal. A revoked enrollment takes precedence over a pending renewal. Show enforcement pending while sessions are closing, enforced only on verified server evidence, and deadline unverified as an operational failure.
+
+## Pull request checks
+
+The SDK workflow tests and builds the demo on pull requests targeting main and pushes to main. Staging regression requires separate credentials and runs outside the default workflow.
