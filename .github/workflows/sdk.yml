@@ -1,0 +1,49 @@
+name: SDK checks
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    timeout-minutes: 35
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Select newest stable Xcode and an available iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=$(python3 - <<'PY'
+          import glob, re
+          paths = [p for p in glob.glob('/Applications/Xcode_*.app') if re.search(r'Xcode_[0-9.]+\.app$', p)]
+          print(max(paths, key=lambda p: tuple(map(int, re.findall(r'\d+', p))), default='/Applications/Xcode.app'))
+          PY
+          )
+          export DEVELOPER_DIR="$app/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          xcodebuild -version
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          phones = [(tuple(int(part) for part in runtime.split("iOS-")[1].split("-") if part.isdigit()), d["udid"])
+                    for runtime, rows in devices.items() if "iOS-" in runtime
+                    for d in rows if d["name"].startswith("iPhone")]
+          print(max(phones)[1])')
+          echo "DESTINATION=platform=iOS Simulator,id=$device" >> "$GITHUB_ENV"
+      - name: Run SDK tests
+        run: xcodebuild test -scheme IWAS -destination "$DESTINATION" -parallel-testing-enabled NO
+      - name: Build demo
+        run: xcodebuild -project Examples/PasspointDemo/PasspointDemo.xcodeproj -scheme PasspointDemo -configuration Debug -destination "$DESTINATION" build
+      - name: Check opt-in staging harness syntax
+        run: |
+          bash -n Scripts/Staging/run.sh
+          node --check Scripts/Staging/bridge.mjs
