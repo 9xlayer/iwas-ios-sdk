@@ -104,7 +104,9 @@ private struct Tenant {
 }
 
 private func run() async throws {
-    let account = UUID().uuidString
+    let checkpoint = folder.appendingPathComponent("restart")
+    let previous = try? String(contentsOf: checkpoint, encoding: .utf8)
+    let account = previous ?? UUID().uuidString
     let a = try await Tenant("a", app: exchange("a", "app"), account: account)
     let b = try await Tenant("b", app: exchange("b", "app"), account: account)
     let added = try Tenant("added", app: a.app, account: account + "-installation")
@@ -115,6 +117,29 @@ private func run() async throws {
             try? PasspointKeychain().removeRevokedIssue(recordTag: tenant.scope + ".issue",
                                                         eapKeyTag: tenant.scope + ".installation")
         }
+    }
+    if previous != nil {
+        guard let id = try await restored.sdk.savedEnrollmentID(),
+              let peer = try await b.sdk.savedEnrollmentID() else { throw Failure.mismatch }
+        try verify(id != peer)
+        let empty = try Tenant("a", app: a.app, account: UUID().uuidString)
+        try verify(try await empty.sdk.savedEnrollmentID() == nil)
+        let monitor = await PasspointLifecycle(provisioner: restored.sdk, enrollmentID: id)
+        let pending = try await monitor.refresh()
+        try verify(pending.network == .pendingEAP && !pending.stale)
+        let receipt = try await PasspointVault.shared.pendingReplace(restored.scope)
+        try verify(receipt != nil && receipt?.credential.credentialId == pending.enrollment?.pendingCredentialId)
+        let peerState = try await b.sdk.enrollment(enrollmentID: peer, afterRevocation: true)
+        try verify(peerState.state == .active && peerState.activeCredentialId != nil)
+        _ = try await exchange("restored", "revoke", id)
+        let revoked = try await monitor.refresh()
+        try verify(revoked.enrollment?.state == .revoked && revoked.network != .pendingEAP)
+        try verify(try await restored.sdk.savedEnrollmentID() == nil)
+        _ = try await exchange("b", "revoke", peer)
+        let final = try await b.sdk.enrollment(enrollmentID: peer, afterRevocation: true)
+        try verify(final.state == .revoked && final.activeCredentialId == nil)
+        try verify(try await b.sdk.savedEnrollmentID() == nil)
+        return
     }
     let first = try await a.issue()
     let other = try await b.issue()
@@ -156,16 +181,10 @@ private func run() async throws {
     try verify(state.pendingCredentialId == recovery.credential.credentialId)
     try verify(state.latestRenewal?.state == .pendingEAP)
     try verify(state.latestRenewal?.operationId == recovery.renewal.operationId)
-    let monitor = await PasspointLifecycle(provisioner: restored.sdk, enrollmentID: selected)
-    let pending = try await monitor.refresh()
-    try verify(pending.network == .pendingEAP && !pending.stale)
-    let restoredReceipt = try await PasspointVault.shared.pendingReplace(restored.scope)
-    try verify(restoredReceipt?.credential.credentialId == recovery.credential.credentialId)
     try await b.active(other)
-    try await restored.revoke(fresh)
-    let revoked = try await monitor.refresh()
-    try verify(revoked.enrollment?.state == .revoked && revoked.network != .pendingEAP)
-    try await b.revoke(other)
+    try account.write(to: checkpoint, atomically: true, encoding: .utf8)
+    _ = try await exchange("restored", "restart", selected)
+    throw Failure.mismatch
 }
 
 @main struct Probe: App {

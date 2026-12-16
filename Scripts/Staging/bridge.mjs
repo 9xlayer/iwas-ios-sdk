@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync, writeFileSync, readdirSync, renameSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -155,6 +156,7 @@ async function handle({tenant, action, key, id}) {
 }
 
 async function run() {
+  let restarted = false
   const deadline = Date.now() + 420000
   while (Date.now() < deadline) {
     for (const name of readdirSync(folder)) {
@@ -162,15 +164,28 @@ async function run() {
       if (name === 'result') {
         const result = readFileSync(path, 'utf8')
         assert.equal(result, 'PASS')
+        assert(restarted)
         assert.equal(records.size, 5)
         assert([...records.values()].every(r => r.revoked))
-        console.log('PASS: shared EAP, isolation, early renewal, add, switch, revoke, reissue, list and replace')
+        console.log('PASS: shared EAP, isolation, early renewal, add, switch, revoke, reissue, list, replace and cold start')
         return
       }
       if (!/^[0-9a-f-]{36}\.request$/i.test(name)) continue
       const request = JSON.parse(readFileSync(path, 'utf8'))
       unlinkSync(path)
       console.log(request.tenant, request.action)
+      if (request.action === 'restart') {
+        assert(!restarted && request.tenant === 'restored')
+        assert(records.get(request.id)?.owner === tenants.get('restored'))
+        const [, , , sim, bundle] = process.argv
+        assert(/^com\.getiwas\.sdk\.staging\.p[a-f0-9]{16}$/.test(bundle))
+        restarted = true
+        for (const action of ['terminate', 'launch']) {
+          execFileSync('xcrun', ['simctl', action, sim, bundle], {timeout: 30000})
+        }
+        continue
+      }
+      if (restarted) assert(['app', 'status', 'revoke'].includes(request.action))
       const reply = await handle(request)
       writeFileSync(path + '.tmp', reply, {mode: 0o600, flag: 'wx'})
       renameSync(path + '.tmp', path.replace(/\.request$/, '.reply'))

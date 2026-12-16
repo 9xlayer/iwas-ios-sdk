@@ -93,6 +93,10 @@ Retry the same operation, scope and enrollment after an uncertain response. On r
 
 ## Observe the lifecycle
 
+After sign-in, recreate the provisioner with the same environment, app and stable account scope. Call `try await provisioner.savedEnrollmentID()` to read the local receipt ID without issuing grants, installing a profile or replaying a request. A pending replacement with a saved response also qualifies. This ID is for status lookup only. It does not prove installation, credential validity or network access.
+
+If there is no receipt, the SDK returns `nil`. Resume the original operation explicitly after an ambiguous response. A source account locked during a switch requires reconciliation. After revocation, keep the last ID separately in account-scoped storage if enforcement still needs monitoring. Never persist the login token for this purpose.
+
 Create one `PasspointLifecycle` for the signed-in provisioner and enrollment ID. Report the local installation outcome with `installation`. Use `refresh` for a single read and `observe` for a foreground sequence. Each read requests a read-only `status` grant. Configure the tenant backend to allow that grant for the last bound identity after revocation.
 
 Observation reads immediately and polls only while EAP or enforcement is pending, waiting 1, 2, 4, 8 and 16 seconds. Cancel the task or job on pause, logout or account change. Refresh after a mutation and on resume. The monitor keeps the last verified enrollment in memory on failure, marks the snapshot stale and propagates the error. After a cold start, restore the correct account and enrollment ID before reading status. Never replay a mutation to refresh the screen.

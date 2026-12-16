@@ -32,4 +32,4 @@ xcodebuild -project "$demo/PasspointDemo.xcodeproj" -scheme PasspointDemo -confi
 xcrun simctl install "$sim" "$work/build/Build/Products/Debug-iphonesimulator/PasspointDemo.app"
 container=$(xcrun simctl get_app_container "$sim" "$bundle" data)
 xcrun simctl launch "$sim" "$bundle"
-node "$here/bridge.mjs" "$container/Documents"
+node "$here/bridge.mjs" "$container/Documents" "$sim" "$bundle"

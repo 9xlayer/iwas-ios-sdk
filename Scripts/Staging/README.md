@@ -11,7 +11,7 @@ bash Scripts/Staging/run.sh "$SIMULATOR_UDID"
 
 Set `SIMULATOR_UDID` to a booted device ID. The runner builds a temporary copy of the demo with a unique bundle ID. The Mac reads backend credentials and requests grants from staging. The app exchanges requests and short-lived replies through its simulator data container. Use a trusted local machine.
 
-The test creates a random test subject shared across both tenants. It creates two initial enrollments, grants organization access to the test enrollments, revokes A and reissues A once. It checks the following conditions.
+The test creates a random test subject shared across both tenants. It creates two initial enrollments, grants organization access to the test enrollments, revokes A and reissues A once. During pending replacement, the host terminates and relaunches only the temporary app. The checkpoint contains the random account scope. Both enrollment IDs must come from the SDK after restart. The host rejects new issuance and management grants after relaunch and permits status reads and cleanup. It checks the following conditions.
 
 - Keychain-backed issuance, receipt reuse and matching certificate public keys
 - Distinct HomeSP and installation keys, matching realms and shared Sandbox EAP trust
