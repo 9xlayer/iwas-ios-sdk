@@ -81,19 +81,13 @@ private struct Tenant {
     }
 
     func renewal(_ r: Passpoint.Issuance) async throws {
-        let identity = try await PasspointVault.shared.existingIdentity(scope: scope)
-        let token = try await exchange(name, "manage", r.enrollmentId, identity.publicKey)
-        let client = PasspointClient(environment: .sandbox, appId: app, signer: identity.signer)
-        let replacement = P256.Signing.PrivateKey()
-        let csr = try PasspointCSR.make(publicKey: replacement.publicKey.x963Representation) {
-            try replacement.signature(for: $0).derRepresentation
-        }
-        let intent = Passpoint.CredentialIntent(idempotencyKey: UUID(), csrPEM: csr)
         do {
-            _ = try await client.renewCredential(enrollmentID: r.enrollmentId, grant: token, intent: intent)
+            _ = try await sdk.renewCredential(enrollmentID: r.enrollmentId)
             throw Failure.mismatch
         } catch let failure as Passpoint.HTTPFailure {
-            try verify(failure.code == "RENEW_NOT_DUE")
+            try verify(failure.status == 409 && failure.code == "RENEW_NOT_DUE")
+            let retained = try await PasspointVault.shared.installationReceipt(scope, r)
+            try verify(retained.credential.credentialId == r.credential.credentialId)
         }
         try await active(r)
     }

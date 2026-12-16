@@ -243,6 +243,10 @@ final class MemoryKeyStore: PasspointKeyStore, @unchecked Sendable {
         }
     }
 
+    func removeEAPKey(tag: String) throws {
+        lock.withLock { keys[tag] = nil }
+    }
+
     func removeRevokedIssue(recordTag: String, eapKeyTag: String) throws {
         lock.withLock {
             keys[eapKeyTag] = nil
