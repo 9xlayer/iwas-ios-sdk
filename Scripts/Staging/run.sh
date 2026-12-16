@@ -22,6 +22,7 @@ cp -R "$root/$demo/PasspointDemo.xcodeproj" "$root/$demo/PasspointDemo-Info.plis
     "$root/$demo/PasspointDemo.entitlements" "$demo/"
 mkdir "$demo/Resources"
 printf '{}\n' >"$demo/Resources/PasspointConfig.json"
+cp "$root/$demo/DemoActions.swift" "$demo/"
 cp "$here/Probe.swift" "$demo/PasspointDemo.swift"
 xcodebuild -project "$demo/PasspointDemo.xcodeproj" -scheme PasspointDemo -configuration Debug \
     -destination "platform=iOS Simulator,id=$sim" -derivedDataPath "$work/build" \
