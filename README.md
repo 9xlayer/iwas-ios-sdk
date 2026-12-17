@@ -17,6 +17,8 @@ Add `PasspointConfig.json` to the app target's **Copy Bundle Resources**. The SD
 
 The host app supplies its authenticated backend client through the grant callback, which returns the token string.
 
+[Upgrade an existing integration and run the offline compatibility test](Scripts/Upgrade/README.md)
+
 ## Configure after sign-in
 
 Create one provisioner for the signed-in session. Supply a grant callback backed by your app's authenticated backend client. Recreate the provisioner when the account, App ID, or environment changes.
