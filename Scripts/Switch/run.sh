@@ -41,17 +41,33 @@ PLIST
 xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios15.0-simulator" \
     -parse-as-library -module-name IWAS Sources/IWAS/*.swift \
     -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __entitlements -Xlinker "$work/entitlements.plist" \
-    Scripts/Switch/Probe.swift -o "$app/Switch"
+    Scripts/Switch/Probe.swift Scripts/Switch/Live.swift -o "$app/Switch"
 codesign --force --sign - "$app"
 xcrun simctl install "$sim" "$app"
 installed=true
 data=$(xcrun simctl get_app_container "$sim" "$bundle" data)
 file="$data/Documents/result"
+if [[ -n ${IWAS_SWITCH_DIR:-} ]]; then mkdir -p "$data/Documents"; touch "$data/Documents/live"; fi
+relay() {
+    if [[ -n ${IWAS_SWITCH_DIR:-} ]]; then
+        local bridge="$IWAS_SWITCH_DIR"
+        if [[ ! -e "$bridge/request" && ! -e "$bridge/reply" ]] && [[ -s "$data/Documents/outbox" ]]; then
+            cat "$data/Documents/outbox" >"$bridge/writing"
+            rm "$data/Documents/outbox"
+            mv "$bridge/writing" "$bridge/request"
+        fi
+        if [[ -s "$bridge/reply" ]]; then
+            cp "$bridge/reply" "$data/Documents/writing" && mv "$data/Documents/writing" "$data/Documents/inbox"
+            rm "$bridge/reply"
+        fi
+    fi
+}
 await_marker() {
-    for ((i=0; i<45; i++)); do
+    for ((i=0; i<180; i++)); do
         if [[ -s "$data/Documents/$1" ]]; then return; fi
         if [[ -f "$file" ]]; then cat "$file"; exit 1; fi
-        sleep 1
+        relay
+        sleep 0.25
     done
     exit 1
 }
