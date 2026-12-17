@@ -67,6 +67,17 @@ private struct ReadOnlyStore: PasspointKeyStore {
 
 private func verify() async throws {
     let store = PasspointKeychain()
+    let enforcement = Enforcement(app: appID, scope: "outgoing")
+    try require(Enforcement(app: appID, scope: "incoming").id == nil)
+    try require(Enforcement(app: "other", scope: "outgoing").id == nil)
+    #if PREVIEW
+    try require(enforcement.id == nil)
+    enforcement.remember("revoked-A")
+    #endif
+    try require(enforcement.id == "revoked-A")
+    try require(enforcement.actionable(nil) == nil)
+    try require(enforcement.actionable("revoked-A") == nil)
+    try require(enforcement.actionable("fresh-A") == "fresh-A")
     let legacy = "sandbox." + digest("legacy") + ".issue"
     let scope = "sandbox." + appID + "." + digest("saved")
     let tag = scope + ".issue"
