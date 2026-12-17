@@ -9,12 +9,14 @@
 /* Begin PBXBuildFile section */
 		A0000000000000000000000E /* PasspointDemo.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000005 /* PasspointDemo.swift */; };
 		C0000000000000000000000E /* DemoActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000005 /* DemoActions.swift */; };
+		D5000000000000000000000E /* Enforcement.swift in Sources */ = {isa = PBXBuildFile; fileRef = D50000000000000000000005 /* Enforcement.swift */; };
 		A0000000000000000000000F /* IWAS in Frameworks */ = {isa = PBXBuildFile; productRef = A0000000000000000000000D /* IWAS */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
 		A00000000000000000000005 /* PasspointDemo.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasspointDemo.swift; sourceTree = "<group>"; };
 		C00000000000000000000005 /* DemoActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DemoActions.swift; sourceTree = "<group>"; };
+		D50000000000000000000005 /* Enforcement.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Enforcement.swift; sourceTree = "<group>"; };
 		A00000000000000000000006 /* PasspointDemo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; path = PasspointDemo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -39,6 +41,7 @@
 			children = (
 				A00000000000000000000005 /* PasspointDemo.swift */,
 				C00000000000000000000005 /* DemoActions.swift */,
+				D50000000000000000000005 /* Enforcement.swift */,
 				A00000000000000000000003 /* Products */,
 				D8746E5C30C2A7C200DBD1D1 /* Resources */,
 			);
@@ -123,6 +126,7 @@
 			files = (
 				A0000000000000000000000E /* PasspointDemo.swift in Sources */,
 				C0000000000000000000000E /* DemoActions.swift in Sources */,
+				D5000000000000000000000E /* Enforcement.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

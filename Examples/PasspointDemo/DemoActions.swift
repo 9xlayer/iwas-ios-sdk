@@ -175,7 +175,7 @@ struct DemoActions: View {
             SecureField("Session token", text: $token)
             Button("Open session without switching") { openSession() }
             Button("Switch account") { confirmation = .transfer }
-                .disabled(id == nil || scope.isEmpty || token.isEmpty)
+                .disabled(scope.isEmpty || token.isEmpty)
         }
         .textFieldStyle(.roundedBorder)
         .textInputAutocapitalization(.never)
@@ -221,9 +221,11 @@ struct DemoActions: View {
                 let receipt = try await account.sdk.replaceInstallation(enrollmentID: chosen)
                 select(account, receipt.enrollmentId, ready)
             case .transfer:
-                guard let id else { throw DemoActionError.missing }
                 let next = try incoming()
+                let pending = try await next.sdk.pendingSwitchEnrollmentID(from: account.sdk)
+                guard let id = pending ?? id else { throw DemoActionError.missing }
                 let receipt = try await next.sdk.switchAccount(from: account.sdk, enrollmentID: id, confirmed: true)
+                Enforcement(app: appID, scope: account.scope).remember(id)
                 select(next, receipt.enrollmentId, ready)
             case .renew:
                 guard let id else { throw DemoActionError.missing }
@@ -232,7 +234,8 @@ struct DemoActions: View {
             case .revoke:
                 guard let id else { throw DemoActionError.missing }
                 try await account.backend.revoke(appID: appID, id: id)
-                select(account, id, "Revocation accepted. Check status for enforcement.")
+                Enforcement(app: appID, scope: account.scope).remember(id)
+                select(account, nil, "Revocation accepted. Check status for enforcement.")
             }
             page = nil
         }
