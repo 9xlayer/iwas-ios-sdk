@@ -49,6 +49,7 @@ for phase in PREVIEW SCOPED CURRENT; do
 <key>UILaunchScreen</key><dict/>
 </dict></plist>
 PLIST
+    cp Examples/PasspointDemo/Enforcement.swift "$dir/Sources/IWAS/"
     if [[ $phase == CURRENT ]]; then
         sed '/^import IWAS$/d' Scripts/Upgrade/Restore.swift >"$dir/Sources/IWAS/Restore.swift"
     fi

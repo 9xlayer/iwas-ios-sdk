@@ -126,6 +126,12 @@ public struct PasspointProvisioner: Sendable {
         try await provision(.recoveryAdd)
     }
 
+    /// Read only the transfer already submitted for this exact account pair.
+    public func pendingSwitchEnrollmentID(from source: Self) async throws -> String? {
+        guard scope != source.scope, appId == source.appId, environment == source.environment else { return nil }
+        return try await vault.pendingSwitchID(source: source.scope, target: scope)
+    }
+
     /// Invoke on the incoming authenticated account after explicit user confirmation.
     public func switchAccount(from source: Self, enrollmentID: String, confirmed: Bool) async throws -> Passpoint.Issuance {
         guard confirmed, !enrollmentID.isEmpty, scope != source.scope, appId == source.appId,

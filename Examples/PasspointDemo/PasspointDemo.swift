@@ -20,6 +20,10 @@ private struct DemoView: View {
     @State private var issuedHomeSP: String?
     @State private var enrollmentStatus = "Not checked"
     @State private var installationStatus = "Not started"
+    private var enforcement: Enforcement? {
+        guard let configuration, let account else { return nil }
+        return Enforcement(app: configuration.appId, scope: account.scope)
+    }
     @State private var enrollmentID: String?
     @State private var message = ""
     @State private var busy = false
@@ -85,7 +89,7 @@ private struct DemoView: View {
                         }
                         .buttonStyle(.borderedProminent)
                         Button("Refresh status") { refreshStatus(using: session) }
-                            .disabled(enrollmentID == nil)
+                            .disabled(enrollmentID == nil && enforcement?.id == nil)
                     }
                     .controlSize(.large)
                     .disabled(busy)
@@ -112,7 +116,7 @@ private struct DemoView: View {
         observation?.cancel()
         account = next
         monitor = nil
-        enrollmentID = id
+        enrollmentID = enforcement?.actionable(id)
         enrollmentStatus = "Not checked"
         issuedHomeSP = nil
         installationStatus = "Unverified"
@@ -155,7 +159,7 @@ private struct DemoView: View {
     }
 
     private func refreshStatus(using session: PasspointProvisioner) {
-        guard let enrollmentID else { return }
+        guard let enrollmentID = enrollmentID ?? enforcement?.id else { return }
         observation?.cancel()
         let current = monitor ?? PasspointLifecycle(provisioner: session, enrollmentID: enrollmentID)
         monitor = current
@@ -163,7 +167,12 @@ private struct DemoView: View {
             do {
                 try await current.observe { snapshot in
                     guard !Task.isCancelled else { return }
-                    enrollmentStatus = snapshot.network.rawValue
+                    if snapshot.enrollment?.state == .revoked {
+                        enforcement?.remember(enrollmentID)
+                        self.enrollmentID = nil
+                    }
+                    enrollmentStatus = enforcement?.id == enrollmentID && snapshot.enrollment?.state != .revoked
+                        ? "Revocation awaiting confirmation" : snapshot.network.rawValue
                 }
             } catch {
                 if !Task.isCancelled {
@@ -206,7 +215,8 @@ private struct DemoView: View {
             let initial = try DemoAccount(endpoint: grantEndpoint, scope: accountScope, token: loginToken)
             account = initial
             run {
-                enrollmentID = try await initial.sdk.savedEnrollmentID()
+                let saved = try await initial.sdk.savedEnrollmentID()
+                enrollmentID = enforcement?.actionable(saved)
                 if scenePhase == .active { refreshStatus(using: initial.sdk) }
             }
         } catch {
@@ -279,7 +289,7 @@ private struct DemoView: View {
             } catch let failure as DemoBackend.Failure {
                 message = failure.userMessage
             } catch PasspointProvisioner.Error.reconciliationRequired {
-                message = "Ask your backend to reconcile the previous enrollment."
+                message = "If a switch was interrupted, confirm Switch again with the same incoming account. Otherwise ask your backend to reconcile this enrollment."
             } catch {
                 message = "The operation could not be completed. Check your connection and session."
             }

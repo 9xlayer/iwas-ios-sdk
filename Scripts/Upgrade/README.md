@@ -42,3 +42,9 @@ Set SIMULATOR_UDID to a booted simulator identifier. The runner installs three b
 Each phase must print PASS. The probe injects a synthetic issuer, loses a response, compares a digest of the operation ID and CSR after upgrade, injects a write failure and verifies recovery. It also checks truncated data and a missing EAP key. The runner uninstalls the temporary app on exit. The final successful phase removes the fixture records and keys. Discard the test simulator after an interrupted run because uninstalling an app can leave Keychain items behind.
 
 This checks storage compatibility across locally built apps. Distribution signing, native Wi-Fi installation, live rotation and physical EAP require separate qualification.
+
+### Status after receipt removal
+
+The sandbox demo keeps the most recently revoked enrollment ID under a key derived from the app ID and opaque account scope. Use the same authenticated account scope after relaunch. A current receipt takes precedence. An identical revoked ID is excluded from renewal and transfer selection. With no receipt, the demo can still query the last revocation through the status monitor. Offline status is stale until verified. A new session never retries a transfer on its own.
+
+This demo pointer contains no grant, session token or private key. It remains in app preferences until replaced or app data is cleared. Use an appropriate protected store and retention policy in a shipping host. The upgrade runner carries a synthetic pointer through the probe builds and verifies account isolation, app isolation and exclusion from action selection.

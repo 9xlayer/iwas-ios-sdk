@@ -6,6 +6,15 @@ extension PasspointVault {
         let enrollmentID: String
     }
 
+    func pendingSwitchID(source: String, target: String) throws -> String? {
+        guard let pending = try readIssue(target), pending.receipt == nil,
+              pending.purpose == PasspointProvisioner.GrantRequest.Purpose.accountSwitch.rawValue,
+              let transfer = pending.transfer, transfer.source == source,
+              try readIssue(source)?.outgoing == target else { return nil }
+        _ = try requireSource(transfer, target: target)
+        return transfer.enrollmentID
+    }
+
     func savedEnrollmentID(_ scope: String) throws -> String? {
         guard let record = try readIssue(scope) else { return nil }
         guard record.outgoing == nil else { throw PasspointProvisioner.Error.reconciliationRequired }
