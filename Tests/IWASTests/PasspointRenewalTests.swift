@@ -98,3 +98,50 @@ func reconcileOnlyMatchingRotation(terminal: String) async throws {
     #expect(try (store.key(tag: oldKey) != nil) == (terminal == "EXPIRED" || terminal == "CANCELLED"))
     #expect(try (store.key(tag: newKey) != nil) == (terminal == "PROMOTED"))
 }
+
+@Test(arguments: ["EXPIRED", "PROMOTED"])
+func offlineRestartAtOverlapDeadlineWaitsForStatus(outcome: String) async throws {
+    let store = MemoryKeyStore()
+    let scope = "offline-renewal"
+    let decoder = JSONDecoder()
+    decoder.dateDecodingStrategy = .iso8601
+    func fixture(_ name: String) throws -> String {
+        let file = try #require(Bundle.module.url(forResource: name, withExtension: "json", subdirectory: "Fixtures"))
+        return try String(contentsOf: file, encoding: .utf8).replacingOccurrences(of: ".123Z", with: "Z")
+    }
+    let active = try decoder.decode(Passpoint.Issuance.self, from: Data(fixture("issuance").utf8))
+    let staged = try decoder.decode(Passpoint.RenewalIssuance.self, from: Data(fixture("renewal-issuance").utf8))
+    let deadline = staged.renewal.overlapEndsAt
+    let vault = PasspointVault(store: store, now: { deadline.addingTimeInterval(-1) })
+    let original = try await vault.prepareIssue(scope: scope).intent.idempotencyKey
+    try await vault.completeIssue(scope: scope, id: original, receipt: active)
+    let id = active.enrollmentId
+    let pending = try await vault.prepareRenewal(scope, id)
+    try await vault.submitRenewal(scope, id, pending.id)
+    try await vault.finishRenewal(scope, id, pending.id, staged)
+    #expect(try await vault.installationReceipt(scope, active).credential.credentialId == staged.credential.credentialId)
+
+    let restarted = PasspointVault(store: store, now: { deadline })
+    await #expect(throws: PasspointProvisioner.Error.reconciliationRequired) {
+        try await restarted.installationReceipt(scope, active)
+    }
+    await #expect(throws: PasspointProvisioner.Error.reconciliationRequired) {
+        try await restarted.prepareRenewal(scope, id)
+    }
+    let oldKey = scope + ".eap." + original.uuidString
+    let newKey = scope + ".eap." + pending.id.uuidString
+    #expect(try store.key(tag: oldKey) != nil)
+    #expect(try store.key(tag: newKey) != nil)
+    let promoted = outcome == "PROMOTED"
+    let expected = promoted ? staged.issuance : active
+    let json = try fixture("enrollment-promoted")
+        .replacingOccurrences(of: "PROMOTED", with: outcome)
+        .replacingOccurrences(of: "\"activeCredentialId\": \"credential-A2\"",
+                              with: "\"activeCredentialId\": \"\(expected.credential.credentialId)\"")
+    let status = try decoder.decode(Passpoint.Enrollment.self, from: Data(json.utf8))
+    try await restarted.reconcile(scope, status)
+    try await restarted.reconcile(scope, status)
+    #expect(try (store.key(tag: oldKey) != nil) == !promoted)
+    #expect(try (store.key(tag: newKey) != nil) == promoted)
+    #expect(try await restarted.prepareIssue(scope: scope).intent.idempotencyKey == (promoted ? pending.id : original))
+}
